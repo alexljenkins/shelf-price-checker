@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0f100e">
+  <meta name="description" content="Point your phone at supermarket shelf tags. The page reads each tag and checks its unit price. Video stays on your phone.">
+  <title>Shelf price checker</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f100e'/%3E%3Cpath d='M8 11h7M8 16h11M8 21h16' stroke='%23f3eee2' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/src/style.css">
+  <script type="module" src="/src/app.ts"></script>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <h1 class="vh">Shelf price checker</h1>
+      <p id="scanner-status" class="status" role="status" aria-live="polite">Camera is off</p>
+      <button id="torch" class="round" type="button" aria-label="Torch" aria-pressed="false" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v3l-2 3.2V20a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V9.2L8 6V3Z"/><path d="M8 6h8M12 12.5V15"/></svg>
+      </button>
+    </header>
+
+    <section id="viewfinder" class="viewfinder" aria-label="Camera view">
+      <video id="camera" muted playsinline autoplay disablepictureinpicture></video>
+      <img id="photo-preview" alt="Opened photo of a shelf" hidden>
+      <div id="overlays"></div>
+
+      <div class="onboard">
+        <div class="demo" aria-hidden="true">
+          <div class="ticket">
+            <span class="ticket-name">Ground coffee 250 g</span>
+            <span class="ticket-price">$10.00</span>
+            <span class="ticket-unit">$3.20 per 100 g</span>
+          </div>
+          <span class="tag-overlay" data-result="mismatch"></span>
+          <span class="tag-caption" data-result="mismatch">! $4.00 / 100 g</span>
+        </div>
+        <h2>Check the unit price on every shelf tag</h2>
+        <p>Point the camera at a shelf. The page reads each tag in view and redoes the maths. Video stays on this phone.</p>
+        <button id="camera-start" class="btn btn-primary" type="button">Start camera</button>
+        <p class="fine">Chrome asks for the camera once. No camera? Open a photo or try the sample below.</p>
+      </div>
+
+      <button id="resume-camera" class="btn btn-primary" type="button" hidden>Back to camera</button>
+      <div id="capture-flash" aria-hidden="true"></div>
+    </section>
+
+    <footer class="controls">
+      <div class="actions">
+        <button id="photo-button" class="btn" type="button">Open photo</button>
+        <input id="photo-input" type="file" accept="image/*" hidden>
+        <button id="sample-button" class="btn" type="button">Try sample</button>
+        <button id="manual-button" class="btn" type="button">Type it in</button>
+      </div>
+      <div class="dock">
+        <button class="side thumb" type="button" aria-label="Open last shot" disabled>
+          <span class="side-disc"><img id="capture-thumb" alt="" hidden></span>
+          <span class="side-cap">Last shot</span>
+        </button>
+        <button id="shutter" type="button" aria-label="Take a photo with the price checks on it" disabled>
+          <span class="shutter-disc"></span>
+        </button>
+        <button id="compare-button" class="side" type="button">
+          <span class="side-disc">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6M4 12h10M4 17h16"/></svg>
+          </span>
+          <span class="side-cap">Compare</span>
+          <span id="compare-count" class="badge">0</span><span class="vh"> items</span>
+        </button>
+      </div>
+    </footer>
+  </main>
+
+  <dialog id="compare" class="sheet" closedby="any" aria-labelledby="compare-title">
+    <header class="sheet-head">
+      <div>
+        <h1 id="compare-title">Compare</h1>
+        <p>Cheapest unit price first. Kept on this phone.</p>
+      </div>
+      <button id="compare-close" class="round" type="button" aria-label="Close Compare">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="sheet-tools">
+      <input id="compare-query" type="search" placeholder="Search this trip" aria-label="Search this trip" autocomplete="off" enterkeyhint="search">
+      <select id="compare-deals" aria-label="Prices to compare">
+        <option value="shelf">Shelf prices</option>
+        <option value="deals">Best deals</option>
+      </select>
+    </div>
+    <div id="compare-list"></div>
+    <footer class="sheet-foot">
+      <button id="clear-trip" class="btn" type="button">Clear trip</button>
+    </footer>
+  </dialog>
+
+  <dialog id="review" class="sheet" aria-labelledby="review-title">
+    <header class="sheet-head">
+      <h1 id="review-title">Check this tag</h1>
+      <button id="review-close" class="round" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div id="review-body"></div>
+  </dialog>
+
+  <dialog id="capture-preview" class="viewer" aria-labelledby="capture-title">
+    <header class="sheet-head">
+      <h1 id="capture-title">Last shot</h1>
+      <button id="capture-close" class="round" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <img id="capture-image" alt="Shelf photo with the price checks drawn on it">
+    <a id="capture-download" class="btn btn-primary" download="shelf-check.jpg">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+      Download photo
+    </a>
+  </dialog>
+</body>
+</html>

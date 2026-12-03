@@ -1,0 +1,27 @@
+{
+  "name": "shelf-price-checker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@11.5.3",
+  "scripts": {
+    "dev": "node scripts/prepare-ocr.mjs && vite",
+    "build": "node scripts/prepare-ocr.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "tsx --test src/*.test.ts",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
+  }
+}
