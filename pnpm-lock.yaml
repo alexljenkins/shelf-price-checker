@@ -17,6 +17,9 @@ importers:
       tesseract.js-core:
         specifier: 7.0.0
         version: 7.0.0
+      wasm-feature-detect:
+        specifier: 1.10.1
+        version: 1.10.1
     devDependencies:
       '@playwright/test':
         specifier: 1.65.2

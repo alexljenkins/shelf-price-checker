@@ -15,6 +15,7 @@
     <header class="topbar">
       <h1 class="vh">Shelf price checker</h1>
       <p id="scanner-status" class="status" role="status" aria-live="polite">Camera is off</p>
+      <button id="model-button" class="btn" type="button">Scanner model</button>
       <button id="torch" class="round" type="button" aria-label="Torch" aria-pressed="false" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v3l-2 3.2V20a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V9.2L8 6V3Z"/><path d="M8 6h8M12 12.5V15"/></svg>
       </button>
@@ -70,6 +71,33 @@
       </div>
     </footer>
   </main>
+
+  <dialog id="scanner-setup" aria-labelledby="scanner-setup-title">
+    <div class="scanner-setup-inner">
+      <h2 id="scanner-setup-title">Set up the scanner</h2>
+      <p role="status"></p>
+      <form class="scanner-models" hidden>
+        <button class="btn" type="submit" value="standard">
+          <strong>Standard</strong>
+          <span>Better for small print</span>
+          <small></small>
+        </button>
+        <button class="btn" type="submit" value="fast">
+          <strong>Fast</strong>
+          <span>Smaller download. May miss small print.</span>
+          <small></small>
+        </button>
+      </form>
+      <div id="scanner-transfer" hidden>
+        <div class="scanner-transfer-label">
+          <span id="scanner-download-amount">0 MB</span>
+          <strong id="scanner-download-percent">0%</strong>
+        </div>
+        <progress max="100" value="0" aria-label="Scanner download progress"></progress>
+      </div>
+      <button id="scanner-setup-close" class="btn" type="button">Cancel</button>
+    </div>
+  </dialog>
 
   <dialog id="compare" class="sheet" closedby="any" aria-labelledby="compare-title">
     <header class="sheet-head">

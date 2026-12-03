@@ -915,3 +915,76 @@ dialog[open]::backdrop {
     margin-inline: auto;
   }
 }
+
+#model-button {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline: 10px;
+  font-size: 0.8125rem;
+}
+
+#scanner-setup {
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100dvh;
+  max-inline-size: none;
+  max-block-size: none;
+  margin: 0;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  border-radius: 0;
+  background: var(--ink);
+}
+
+#scanner-setup[open] {
+  display: grid;
+  align-items: safe center;
+  justify-items: center;
+}
+
+.scanner-setup-inner {
+  display: grid;
+  gap: 16px;
+  inline-size: min(100%, 26rem);
+}
+
+.scanner-setup-inner h2 {
+  font: 700 1.75rem/1.2 var(--num);
+}
+
+.scanner-setup-inner [role="status"],
+.scanner-models span,
+.scanner-models small {
+  color: var(--paper-dim);
+}
+
+.scanner-models {
+  display: grid;
+  gap: 10px;
+}
+
+.scanner-models button {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  text-align: start;
+}
+
+.scanner-transfer-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-end: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+#scanner-setup progress {
+  inline-size: 100%;
+  accent-color: var(--ok);
+}
+
+#scanner-setup-close {
+  justify-self: start;
+}

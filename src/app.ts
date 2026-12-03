@@ -3,6 +3,7 @@ import { createTrip } from './compare';
 import { annotationsFor, displayOverlays } from './overlay';
 import { manualTag, renderReview } from './review';
 import { createScanner } from './scanner';
+import { createScannerSetup } from './scanner-setup';
 import { findPackQuantity, parseTags, preferredOffer } from './tags';
 import type { Reading } from './scanner';
 import type { Quantity, Tag } from './tags';
@@ -70,6 +71,7 @@ const scanner = createScanner(camera, {
     announce('Camera stopped. Tap Start camera to scan again.');
   },
 });
+const setupScanner = createScannerSetup(element<HTMLDialogElement>('scanner-setup'), scanner.prepare);
 
 function renderOverlays() {
   if (!lastReading) {
@@ -123,6 +125,7 @@ function updateScanning() {
 }
 
 async function startCamera() {
+  if (!await setupScanner()) return;
   const operation = ++changing;
   resetReading();
   present('camera');
@@ -147,6 +150,10 @@ async function startCamera() {
 }
 
 async function openPhoto(url: string, objectUrl?: string) {
+  if (!await setupScanner()) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    return;
+  }
   const operation = ++changing;
   scanner.stop();
   resetReading();
@@ -264,6 +271,14 @@ async function takePhoto() {
 
 cameraStart.addEventListener('click', () => void startCamera());
 resume.addEventListener('click', () => void startCamera());
+element('model-button').addEventListener('click', async () => {
+  ++changing;
+  scanner.stop();
+  resetReading();
+  present('idle');
+  announce('Camera is off');
+  await setupScanner(true);
+});
 shutter.addEventListener('click', () => void takePhoto());
 element('photo-button').addEventListener('click', () => photoInput.click());
 element('sample-button').addEventListener('click', () => void openPhoto(`${import.meta.env.BASE_URL}sample-shelf.png`));

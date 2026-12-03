@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { devices, expect, test } from '@playwright/test';
 
 test('checks both labels, compares the saved products and exports an annotated photo', async ({ page, context }) => {
   const external = new Set<string>();
@@ -12,6 +12,7 @@ test('checks both labels, compares the saved products and exports an annotated p
   await page.goto('/');
   expect(await page.evaluate(() => isSecureContext)).toBe(true);
   await page.locator('#sample-button').click();
+  await page.getByRole('button', { name: /^Standard/ }).click();
   const mismatch = page.getByRole('button', { name: /Harbour Coffee.*mismatch.*4\.00/i });
   await expect(mismatch).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: /Corner Coffee.*3\.20/i })).toBeVisible();
@@ -80,6 +81,7 @@ test('checks live camera frames and keeps the same stream playing during shutter
 
   await page.goto('/');
   await page.locator('#camera-start').click();
+  await page.getByRole('button', { name: /^Standard/ }).click();
   await expect(page.getByRole('button', { name: /Harbour Coffee.*mismatch/i })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: /Corner Coffee.*3\.20/i })).toBeVisible();
   const getFrameTime = () => page.locator('#camera').evaluate((video: HTMLVideoElement) => video.currentTime);
@@ -89,4 +91,50 @@ test('checks live camera frames and keeps the same stream playing during shutter
   await expect.poll(getFrameTime).toBeGreaterThan(previous);
   expect(await page.locator('#camera').evaluate((video: HTMLVideoElement) => !video.paused
     && (video.srcObject as MediaStream).getVideoTracks()[0].readyState === 'live')).toBe(true);
+});
+
+test('shows real download progress with the camera off and reuses the smaller scanner', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ ...devices['Pixel 7'], baseURL, serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        document.body.dataset.cameraRequested = 'true';
+        throw new DOMException('Test camera denied', 'NotAllowedError');
+      };
+    });
+    let finishDownload!: () => void;
+    const release = new Promise<void>(resolve => { finishDownload = resolve; });
+    await page.route('**/ocr/eng-fast.bin?*', async route => {
+      await release;
+      await route.continue();
+    });
+    await page.goto('/');
+    await page.locator('#camera-start').click();
+    const dialog = page.locator('#scanner-setup');
+    await expect(dialog.getByRole('button', { name: /^Standard/ })).toContainText('4.5 MB first load');
+    const fast = dialog.getByRole('button', { name: /^Fast/ });
+    await expect(fast).toContainText('3.6 MB first load');
+    await fast.click();
+    await expect(dialog.getByRole('progressbar')).toBeVisible();
+    await expect.poll(async () => Number(await dialog.getByRole('progressbar').getAttribute('value'))).toBeGreaterThan(0);
+    await expect(dialog.locator('#scanner-download-amount')).toContainText('of 3.6 MB');
+    await expect(page.locator('#camera')).toBeHidden();
+    await expect(page.locator('body')).not.toHaveAttribute('data-camera-requested');
+    finishDownload();
+    await expect(dialog).not.toBeVisible();
+    await expect(page.locator('body')).toHaveAttribute('data-camera-requested', 'true');
+
+    let transfers = 0;
+    await page.route(/\/ocr\/[^?]+\?v=/, route => {
+      transfers++;
+      return route.abort();
+    });
+    await page.reload();
+    await page.locator('#camera-start').click();
+    await expect(page.locator('body')).toHaveAttribute('data-camera-requested', 'true');
+    expect(transfers).toBe(0);
+  } finally {
+    await context.close();
+  }
 });

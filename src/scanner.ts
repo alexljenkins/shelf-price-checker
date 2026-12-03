@@ -1,4 +1,5 @@
 import type { Page, Worker } from "tesseract.js";
+import type { OcrBundle } from "./ocr-assets";
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type Word = { text: string; confidence: number; box: Box };
@@ -123,7 +124,7 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
   motion.canvas.width = signatureWidth;
   motion.canvas.height = signatureHeight;
 
-  let worker: Promise<Worker> | undefined;
+  let worker: Worker | undefined;
   let work: Promise<Reading> | undefined;
   let stream: MediaStream | undefined;
   let opening: Promise<void> | undefined;
@@ -146,31 +147,39 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     callbacks.onStatus(value);
   }
 
-  function getWorker(): Promise<Worker> {
-    worker ??= import("tesseract.js").then(async ({ createWorker, OEM, PSM }) => {
-      const assets = new URL(`${import.meta.env.BASE_URL}ocr/`, document.baseURI).href;
+  async function prepare(bundle: OcrBundle, signal: AbortSignal): Promise<void> {
+    if (work) await work.catch(() => {});
+    signal.throwIfAborted();
+    const { createWorker, OEM, PSM } = await import("tesseract.js");
+    signal.throwIfAborted();
+    const script = (file: Blob) => URL.createObjectURL(new Blob([file], { type: "text/javascript" }));
+    const workerUrl = script(bundle.worker);
+    const coreUrl = script(bundle.core);
+    const modelUrl = URL.createObjectURL(bundle.model);
+    try {
       const engine = await new Promise<Worker>((resolve, reject) => {
-        // A language-file error can reach the error handler before createWorker settles.
+        // The fragment satisfies Tesseract's path handling while the browser resolves the same Blob.
         createWorker("eng", OEM.LSTM_ONLY, {
-          corePath: assets,
-          langPath: assets,
-          workerPath: new URL("worker.min.js", assets).href,
+          corePath: `${coreUrl}#core.js`,
+          langPath: `${modelUrl}#`,
+          workerPath: workerUrl,
           workerBlobURL: false,
+          cacheMethod: "none",
           errorHandler: reject,
         }).then(resolve, reject);
       });
       try {
         await engine.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, user_defined_dpi: "150" });
-        return engine;
+        signal.throwIfAborted();
+        if (worker) await worker.terminate();
+        worker = engine;
       } catch (error) {
         await engine.terminate();
         throw error;
       }
-    }).catch((error: unknown) => {
-      worker = undefined;
-      throw error;
-    });
-    return worker;
+    } finally {
+      for (const url of [workerUrl, coreUrl, modelUrl]) URL.revokeObjectURL(url);
+    }
   }
 
   function frameSignature(): Frame | undefined {
@@ -194,8 +203,8 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
       const image = await capture(context, source, crop, live);
       if (!isCurrent()) throw superseded();
       const canvasSize = { width: context.canvas.width, height: context.canvas.height };
-      if (!worker) setStatus("Loading text recognition…");
-      const engine = await getWorker();
+      const engine = worker;
+      if (!engine) throw new Error("Set up the scanner before scanning.");
       if (!isCurrent()) throw superseded();
       const recognizeImage = async (enhance: boolean) => {
         // Tesseract's adaptive threshold handles uneven light. It costs more than the default.
@@ -409,5 +418,5 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     return torchOn;
   }
 
-  return { start, stop, pause, resume, read, supportsTorch, toggleTorch };
+  return { start, stop, pause, resume, read, prepare, supportsTorch, toggleTorch };
 }

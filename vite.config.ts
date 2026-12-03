@@ -8,12 +8,13 @@ export default defineConfig({
     name: 'offline-scanner',
     apply: 'build',
     async generateBundle(_options, bundle) {
-      const assets = ['./', './sample-shelf.png', ...Object.keys(bundle).map(name => `./${name}`)];
+      const assets = ['./', './sample-shelf.png', './ocr/manifest.json', ...Object.keys(bundle).map(name => `./${name}`)];
       const version = createHash('sha256').update(assets.join('\n'))
         .update(await readFile(new URL(import.meta.url)))
         .update(await readFile(new URL('./index.html', import.meta.url)))
         .update(await readFile(new URL('./pnpm-lock.yaml', import.meta.url)))
         .update(await readFile(new URL('./public/sample-shelf.png', import.meta.url)))
+        .update(await readFile(new URL('./public/ocr/manifest.json', import.meta.url)))
         .digest('hex').slice(0, 16);
       this.emitFile({
         type: 'asset',
@@ -21,7 +22,7 @@ export default defineConfig({
         source: `const cacheName = 'shelf-price-checker-' + ${JSON.stringify(version)};
 const assets = ${JSON.stringify(assets)};
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
@@ -37,15 +38,15 @@ self.addEventListener('fetch', event => {
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
     if (request.mode === 'navigate') {
-      return await cache.match(new URL('./', self.registration.scope).href, { ignoreVary: true }) || fetch(request);
+      try {
+        const response = await fetch(request);
+        if (response.ok) return response;
+      } catch {}
+      return await cache.match(new URL('./', self.registration.scope).href, { ignoreVary: true }) || Response.error();
     }
     const cached = await cache.match(request.url, { ignoreVary: true });
     if (cached) return cached;
-    const response = await fetch(request);
-    if (response.ok && request.url.startsWith(new URL('./ocr/', self.registration.scope).href)) {
-      await cache.put(request, response.clone());
-    }
-    return response;
+    return fetch(request);
   })());
 });`,
       });
