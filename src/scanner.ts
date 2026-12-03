@@ -1,5 +1,6 @@
 import type { Page, Worker } from "tesseract.js";
 import type { OcrBundle } from "./ocr-assets";
+import { refineShelfWords, strengthenFinePrint } from "./scan-text";
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type Word = { text: string; confidence: number; box: Box };
@@ -7,14 +8,12 @@ export type Reading = { words: Word[]; width: number; height: number; elapsedMs:
 
 type Source = HTMLVideoElement | HTMLImageElement | HTMLCanvasElement;
 type Size = { width: number; height: number };
-type Frame = Size & { crop: Box; pixels: Uint8Array };
+type Snapshot = Size & { crop: Box; sharpness: number };
 type Torch = { torch?: boolean | boolean[] };
 
-const motionInterval = 125;
-const signatureWidth = 40;
-const signatureHeight = 28;
-// Samples along each cell edge. One sample per cell skips pixels, so fine print flickers when the view shifts slightly.
-const cellSamples = 8;
+const burstDuration = 200;
+const sampleInterval = 45;
+const focusSize = 112;
 
 function sourceSize(source: Source): Size {
   if (source instanceof HTMLVideoElement) {
@@ -26,70 +25,33 @@ function sourceSize(source: Source): Size {
   return { width: source.width, height: source.height };
 }
 
-function visibleCrop(video: HTMLVideoElement, { width, height }: Size): Box {
-  const viewWidth = video.clientWidth;
-  const viewHeight = video.clientHeight;
-  if (!viewWidth || !viewHeight) return { x: 0, y: 0, width, height };
-  // Match the centered object-fit: cover preview.
-  const scale = Math.max(viewWidth / width, viewHeight / height);
-  const cropWidth = viewWidth / scale;
-  const cropHeight = viewHeight / scale;
-  return { x: (width - cropWidth) / 2, y: (height - cropHeight) / 2, width: cropWidth, height: cropHeight };
-}
-
-function resized(before: Frame, after: Frame): boolean {
-  return before.width !== after.width || before.height !== after.height
-    || Math.abs(before.crop.width - after.crop.width) > 2 || Math.abs(before.crop.height - after.crop.height) > 2;
-}
-
-function viewChanged(before: Frame, after: Frame): boolean {
-  if (resized(before, after)) return true;
-
-  // Check quadrants as well as the whole image. A nearby tag can move in just one corner.
-  const quadrantDifference = [0, 0, 0, 0];
-  let difference = 0;
-  for (let i = 0; i < after.pixels.length; i += 1) {
-    const delta = Math.abs(before.pixels[i] - after.pixels[i]);
-    difference += delta;
-    const quadrant = Number(i >= after.pixels.length / 2) * 2 + Number(i % signatureWidth >= signatureWidth / 2);
-    quadrantDifference[quadrant] += delta;
+// Laplacian energy measures how abruptly neighboring pixels change. Blur softens those edges.
+export function frameSharpness(rgba: Uint8ClampedArray, width: number): number {
+  const luminance = new Uint8Array(rgba.length / 4);
+  for (let i = 0; i < luminance.length; i += 1) {
+    const offset = i * 4;
+    luminance[i] = (rgba[offset] * 54 + rgba[offset + 1] * 183 + rgba[offset + 2] * 19) >> 8;
   }
-  return difference / after.pixels.length > 6
-    || quadrantDifference.some((sum) => sum / (after.pixels.length / 4) > 14);
-}
-
-// A hand-held view slides while a read runs. The read stays valid within 2 signature cells, about 5% of the view.
-export function viewMoved(before: Frame, after: Frame): boolean {
-  if (resized(before, after)) return true;
-  // Mean difference where the two overlap, with `other` slid by whole cells.
-  const difference = (other: Frame, slideX: number, slideY: number) => {
-    let sum = 0;
-    let count = 0;
-    for (let y = Math.max(0, slideY); y < signatureHeight + Math.min(0, slideY); y += 1) {
-      for (let x = Math.max(0, slideX); x < signatureWidth + Math.min(0, slideX); x += 1) {
-        sum += Math.abs(before.pixels[y * signatureWidth + x] - other.pixels[(y - slideY) * signatureWidth + x - slideX]);
-        count += 1;
-      }
-    }
-    return sum / count;
-  };
-  // A slide that ends between cells can differ by half the contrast of neighbouring cells.
-  const limit = Math.max(6, (difference(before, 1, 0) + difference(before, 0, 1)) / 2);
-  for (let slideY = -2; slideY <= 2; slideY += 1) {
-    for (let slideX = -2; slideX <= 2; slideX += 1) {
-      if (difference(after, slideX, slideY) <= limit) return false;
+  const height = luminance.length / width;
+  let edgeEnergy = 0;
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const i = y * width + x;
+      const edge = 4 * luminance[i] - luminance[i - 1] - luminance[i + 1]
+        - luminance[i - width] - luminance[i + width];
+      edgeEnergy += edge * edge;
     }
   }
-  return true;
+  return edgeEnergy / ((width - 2) * (height - 2));
 }
 
 function drawCrop(context: CanvasRenderingContext2D, source: Source, crop: Box): void {
   context.drawImage(source, crop.x, crop.y, crop.width, crop.height, 0, 0, context.canvas.width, context.canvas.height);
 }
 
-function capture(context: CanvasRenderingContext2D, source: Source, crop: Box, live: boolean): Promise<Blob> {
-  const maxEdge = live ? 1600 : 2200;
-  const maxPixels = live ? 1_150_000 : 2_000_000;
+function paintCapture(context: CanvasRenderingContext2D, source: Source, crop: Box, live: boolean): void {
+  const maxEdge = live ? 1920 : 2200;
+  const maxPixels = 2_400_000;
   const scale = Math.min(1, maxEdge / Math.max(crop.width, crop.height), Math.sqrt(maxPixels / (crop.width * crop.height)));
   const width = Math.max(1, Math.round(crop.width * scale));
   const height = Math.max(1, Math.round(crop.height * scale));
@@ -99,6 +61,9 @@ function capture(context: CanvasRenderingContext2D, source: Source, crop: Box, l
   context.fillStyle = "#fff";
   context.fillRect(0, 0, width, height);
   drawCrop(context, source, crop);
+}
+
+function encode(canvas: HTMLCanvasElement): Promise<Blob> {
   // Keep fine strokes and spacing intact for small text.
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -106,6 +71,11 @@ function capture(context: CanvasRenderingContext2D, source: Source, crop: Box, l
       else reject(new Error("The image could not be captured."));
     }, "image/png");
   });
+}
+
+function capture(context: CanvasRenderingContext2D, source: Source, crop: Box, live: boolean): Promise<Blob> {
+  paintCapture(context, source, crop, live);
+  return encode(context.canvas);
 }
 
 function readWords(page: Page, frame: Size, crop: Box, canvas: Size): Word[] {
@@ -149,26 +119,25 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
   onCameraEnded?(): void;
 }) {
   const context = canvasContext();
-  const motion = canvasContext({ willReadFrequently: true });
-  motion.canvas.width = signatureWidth * cellSamples;
-  motion.canvas.height = signatureHeight * cellSamples;
+  const detail = canvasContext({ willReadFrequently: true });
+  const enlarged = canvasContext();
+  const focus = canvasContext({ willReadFrequently: true });
+  focus.canvas.width = focusSize;
+  focus.canvas.height = focusSize;
 
   let worker: Worker | undefined;
   let work: Promise<Reading> | undefined;
   let stream: MediaStream | undefined;
   let opening: Promise<void> | undefined;
   let stopFrame: (() => void) | undefined;
+  let burst: { timer: number; best: Snapshot } | undefined;
   let cameraSession = 0;
+  let liveMode = 0;
   let readId = 0;
   let paused = false;
   let torchOn = false;
   let status = "";
-  let previousFrame: Frame | undefined;
-  let activeFrame: Frame | undefined;
-  let sampledFrame: Frame | undefined;
-  let displayedFrame: Frame | undefined;
-  let nextScan = 0;
-  let weakReads = 0;
+  let recoverNext = false;
 
   function setStatus(value: string): void {
     if (value === status) return;
@@ -211,30 +180,16 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     }
   }
 
-  function frameSignature(): Frame | undefined {
-    const size = sourceSize(video);
-    if (!size.width || !size.height || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
-    const crop = visibleCrop(video, size);
-    drawCrop(motion, video, crop);
-    const { width, height } = motion.canvas;
-    const rgba = motion.getImageData(0, 0, width, height).data;
-    const sums = new Uint32Array(signatureWidth * signatureHeight);
-    for (let i = 0; i < width * height; i += 1) {
-      const cell = Math.floor(i / width / cellSamples) * signatureWidth + Math.floor(i % width / cellSamples);
-      sums[cell] += rgba[i * 4] * 54 + rgba[i * 4 + 1] * 183 + rgba[i * 4 + 2] * 19;
-    }
-    const pixels = Uint8Array.from(sums, (sum) => sum / (256 * cellSamples * cellSamples));
-    return { ...size, crop, pixels };
-  }
-
   function recognize(
     source: Source, size: Size, crop: Box, isCurrent: () => boolean, live: boolean, recover: boolean,
+    snapshot?: HTMLCanvasElement,
   ): Promise<Reading> {
     const run = async () => {
       const start = performance.now();
-      const image = await capture(context, source, crop, live);
+      const canvas = snapshot ?? context.canvas;
+      const image = await (snapshot ? encode(snapshot) : capture(context, source, crop, live));
       if (!isCurrent()) throw superseded();
-      const canvasSize = { width: context.canvas.width, height: context.canvas.height };
+      const canvasSize = { width: canvas.width, height: canvas.height };
       const engine = worker;
       if (!engine) throw new Error("Set up the scanner before scanning.");
       if (!isCurrent()) throw superseded();
@@ -249,6 +204,39 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
         const enhanced = await recognizeImage(true);
         if (hasPriceText(enhanced) || enhanced.length > words.length) words = enhanced;
       }
+      const frame = {
+        x: crop.x / size.width, y: crop.y / size.height,
+        width: crop.width / size.width, height: crop.height / size.height,
+      };
+      words = await refineShelfWords(words, frame, async (region, options) => {
+        if (!isCurrent()) throw superseded();
+        const x = (region.x - frame.x) * canvas.width / frame.width;
+        const y = (region.y - frame.y) * canvas.height / frame.height;
+        const width = region.width * canvas.width / frame.width;
+        const height = region.height * canvas.height / frame.height;
+        detail.canvas.width = Math.max(1, Math.ceil(width));
+        detail.canvas.height = Math.max(1, Math.ceil(height));
+        detail.drawImage(canvas, x, y, width, height, 0, 0, detail.canvas.width, detail.canvas.height);
+        if (options.enhance) {
+          const pixels = detail.getImageData(0, 0, detail.canvas.width, detail.canvas.height);
+          strengthenFinePrint(pixels);
+          detail.putImageData(pixels, 0, 0);
+        }
+        enlarged.canvas.width = detail.canvas.width * 2;
+        enlarged.canvas.height = detail.canvas.height * 2;
+        enlarged.drawImage(detail.canvas, 0, 0, enlarged.canvas.width, enlarged.canvas.height);
+        const segmentation = { line: "7", block: "6", sparse: "11" }[options.segmentation];
+        const { data } = await engine.recognize(await encode(enlarged.canvas), {
+          tessedit_pageseg_mode: segmentation,
+          tessedit_char_whitelist: options.characters ?? "",
+          thresholding_method: "0",
+        } as Parameters<Worker["recognize"]>[1], { text: false, blocks: true });
+        const sourceCrop = {
+          x: region.x * size.width, y: region.y * size.height,
+          width: region.width * size.width, height: region.height * size.height,
+        };
+        return readWords(data, size, sourceCrop, enlarged.canvas);
+      });
       if (!isCurrent()) throw superseded();
       return { ...size, words, elapsedMs: performance.now() - start };
     };
@@ -259,18 +247,21 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
 
   async function read(source: Source): Promise<Reading> {
     const id = ++readId;
-    if (work) await work.catch(() => {});
-    if (readId !== id) throw superseded();
-    const size = sourceSize(source);
-    if (!size.width || !size.height) throw new Error("The image is not ready yet.");
-    const crop = source instanceof HTMLVideoElement
-      ? visibleCrop(source, size)
-      : { x: 0, y: 0, ...size };
-    return recognize(source, size, crop, () => readId === id, false, false);
+    cancelBurst();
+    try {
+      if (work) await work.catch(() => {});
+      if (readId !== id) throw superseded();
+      const size = sourceSize(source);
+      if (!size.width || !size.height) throw new Error("The image is not ready yet.");
+      const crop = { x: 0, y: 0, ...size };
+      return await recognize(source, size, crop, () => readId === id, false, false);
+    } finally {
+      if (readId === id) queueFrame();
+    }
   }
 
-  function queueFrame(): void {
-    if (stopFrame || !stream || paused) return;
+  function queueFrame(delay = 0): void {
+    if (stopFrame || !stream || paused || work) return;
     let frameId: number | undefined;
     const timer = window.setTimeout(() => {
       if (typeof video.requestVideoFrameCallback === "function") {
@@ -278,86 +269,83 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
       } else {
         sample();
       }
-    }, motionInterval);
+    }, delay);
     stopFrame = () => {
       window.clearTimeout(timer);
       if (frameId !== undefined) video.cancelVideoFrameCallback?.(frameId);
     };
   }
 
+  function cancelBurst(): void {
+    stopFrame?.();
+    stopFrame = undefined;
+    if (burst) window.clearTimeout(burst.timer);
+    burst = undefined;
+  }
+
   function sample(): void {
     stopFrame = undefined;
-    if (!stream || paused) return;
-    queueFrame();
-    const frame = frameSignature();
-    if (!frame) return;
-    const still = previousFrame && !viewChanged(previousFrame, frame);
-    previousFrame = frame;
-    if (activeFrame && viewMoved(activeFrame, frame)) {
-      activeFrame = undefined;
+    if (!stream || paused || work) return;
+    const size = sourceSize(video);
+    if (size.width && size.height && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      // On a weak read, try a smaller high-detail area around the aim point.
+      const crop = recoverNext ? {
+        x: size.width * 0.16,
+        y: size.height * 0.16,
+        width: size.width * 0.68,
+        height: size.height * 0.68,
+      } : { x: 0, y: 0, ...size };
+      drawCrop(focus, video, crop);
+      const rgba = focus.getImageData(0, 0, focusSize, focusSize).data;
+      const sharpness = frameSharpness(rgba, focusSize);
+      if (!burst || sharpness > burst.best.sharpness) {
+        const best = { ...size, crop, sharpness };
+        paintCapture(context, video, crop, true);
+        if (burst) burst.best = best;
+        else burst = { timer: window.setTimeout(finishBurst, burstDuration), best };
+      }
     }
-    if (sampledFrame && viewMoved(sampledFrame, frame)) {
-      sampledFrame = undefined;
-      weakReads = 0;
-      nextScan = 0;
-    }
-    if (displayedFrame && viewMoved(displayedFrame, frame)) {
-      displayedFrame = undefined;
-      callbacks.onReading({ words: [], width: frame.width, height: frame.height, elapsedMs: 0 });
-    }
-    if (!still || work || performance.now() < nextScan || !stream || paused) return;
-    // Read a still scene only once unless the first read needs help.
-    if (sampledFrame && (weakReads === 0 || weakReads >= 3)) return;
+    queueFrame(sampleInterval);
+  }
 
-    activeFrame = frame;
+  function finishBurst(): void {
+    const snapshot = burst?.best;
+    cancelBurst();
+    if (!snapshot || !stream || paused || work) return;
+    const mode = liveMode;
     const id = readId;
-    const isCurrent = () => activeFrame === frame && readId === id;
-    const recover = weakReads % 2 === 1;
-    // On a weak read, try a smaller high-detail area around the aim point.
-    const inset = recover ? 0.16 : 0;
-    const crop = {
-      x: frame.crop.x + frame.crop.width * inset,
-      y: frame.crop.y + frame.crop.height * inset,
-      width: frame.crop.width * (1 - 2 * inset),
-      height: frame.crop.height * (1 - 2 * inset),
-    };
-    void recognize(video, { width: frame.width, height: frame.height }, crop, isCurrent, true, recover)
+    const isCurrent = () => liveMode === mode && readId === id;
+    let delay = 0;
+    setStatus("Reading labels…");
+    const { width, height, crop } = snapshot;
+    void recognize(video, { width, height }, crop, isCurrent, true, recoverNext, context.canvas)
       .then((reading) => {
-        const current = frameSignature();
-        if (!isCurrent() || !current || viewMoved(frame, current)) return;
+        if (!isCurrent()) return;
         const foundPrice = hasPriceText(reading.words);
         const enoughText = foundPrice && reading.words.filter(({ confidence }) => confidence >= 45).length >= 5;
-        sampledFrame = frame;
-        weakReads = enoughText ? 0 : weakReads + 1;
-        nextScan = performance.now() + Math.max(200, Math.min(1_200, reading.elapsedMs * 0.6));
-        displayedFrame = reading.words.length ? frame : undefined;
-        setStatus(foundPrice ? "Point at the shelf labels." : "Hold steady or move closer.");
+        recoverNext = !enoughText && !recoverNext;
+        delay = Math.min(250, reading.elapsedMs * 0.2);
+        setStatus(foundPrice ? "Point at the shelf labels." : "Move closer to the labels.");
         callbacks.onReading(reading);
       })
       .catch((error: unknown) => {
         if (!isCurrent() || (error instanceof DOMException && error.name === "AbortError")) return;
-        nextScan = performance.now() + 3_000;
+        delay = 3_000;
         setStatus("Text recognition is unavailable. Enter the price by hand.");
       })
       .finally(() => {
-        if (activeFrame === frame) activeFrame = undefined;
+        queueFrame(delay);
       });
   }
 
   function pause(): void {
     paused = true;
-    stopFrame?.();
-    stopFrame = undefined;
-    previousFrame = undefined;
-    activeFrame = undefined;
+    liveMode += 1;
+    cancelBurst();
   }
 
   function resume(): void {
-    if (paused) {
-      sampledFrame = undefined;
-      nextScan = 0;
-      weakReads = 0;
-    }
+    if (paused) recoverNext = false;
     paused = false;
     queueFrame();
   }
@@ -366,8 +354,6 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     cameraSession += 1;
     readId += 1;
     pause();
-    sampledFrame = undefined;
-    displayedFrame = undefined;
     opening = undefined;
     stream?.getTracks().forEach((track) => track.stop());
     stream = undefined;
@@ -409,18 +395,14 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
       for (const track of camera.getVideoTracks()) {
         track.addEventListener("ended", () => {
           if (stream !== camera) return;
-          const { width, height } = sourceSize(video);
-          const hadReading = displayedFrame !== undefined;
           stop();
-          if (hadReading) callbacks.onReading({ words: [], width, height, elapsedMs: 0 });
           setStatus("The camera stopped. Open it again to scan.");
           callbacks.onCameraEnded?.();
         }, { once: true });
       }
       await video.play();
       if (cameraSession !== session) return;
-      nextScan = 0;
-      weakReads = 0;
+      recoverNext = false;
       setStatus("Point at the shelf labels.");
       queueFrame();
     })().catch((error: unknown) => {

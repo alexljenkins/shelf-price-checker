@@ -200,19 +200,7 @@ body[data-source="camera"] .status::before {
   inset: 0;
   inline-size: 100%;
   block-size: 100%;
-  object-fit: cover;
-}
-
-#photo-preview {
   object-fit: contain;
-}
-
-#overlays {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  isolation: isolate;
-  pointer-events: none;
 }
 
 #capture-flash {
@@ -232,90 +220,6 @@ body[data-source="camera"] .status::before {
   z-index: 3;
   translate: -50% 0;
   box-shadow: 0 2px 14px rgb(0 0 0 / 0.5);
-}
-
-/* Scan results. overlay.ts sets the position. It puts each 32px caption 8px
-   from its box, so the ring is drawn 8px outside the box and the two touch. */
-
-.tag-overlay {
-  --c: var(--unsure);
-  position: absolute;
-  padding: 0;
-  border: 0;
-  background: none;
-  pointer-events: auto;
-}
-
-.tag-overlay::before {
-  content: "";
-  position: absolute;
-  inset: -8px;
-  border: 2px solid var(--c);
-  border-radius: 8px;
-  /* Dark hairlines keep the ring visible on a white tag. */
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(0 0 0 / 0.5);
-}
-
-.tag-overlay[data-result="match"] {
-  --c: var(--ok);
-}
-
-.tag-overlay[data-result="mismatch"] {
-  --c: var(--bad);
-}
-
-.tag-overlay[data-result="mismatch"]::before {
-  border-width: 3px;
-  background: color-mix(in srgb, var(--bad) 14%, transparent);
-}
-
-.tag-overlay[data-result="unverified"]::before {
-  border-style: dashed;
-}
-
-.tag-overlay:active::before {
-  background: color-mix(in srgb, var(--c) 30%, transparent);
-}
-
-.tag-overlay:focus-visible {
-  outline-offset: 11px;
-}
-
-.tag-caption {
-  --c: var(--unsure);
-  position: absolute;
-  block-size: 32px;
-  padding: 0 8px;
-  overflow: hidden;
-  border: 2px solid var(--c);
-  background: var(--ink);
-  color: var(--paper);
-  /* Fixed px. overlay.ts budgets the caption width in px. */
-  font: 700 14px/28px var(--num);
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tag-caption[data-result="match"] {
-  --c: var(--ok);
-}
-
-.tag-caption[data-result="match"]::before {
-  content: "\2713\00a0";
-  color: var(--ok);
-}
-
-.tag-caption[data-result="unverified"]::before {
-  content: "?\00a0";
-  color: var(--unsure);
-}
-
-/* Only a mismatch gets a filled caption. */
-.tag-caption[data-result="mismatch"] {
-  --c: var(--bad);
-  background: var(--bad);
-  color: var(--ink);
 }
 
 /* Onboarding, shown until the parent hides #camera-start */
@@ -353,17 +257,14 @@ body[data-source="camera"] .status::before {
 }
 
 .demo {
-  position: relative;
-  margin: 44px 0 14px 8px;
+  display: grid;
+  gap: 4px;
 }
 
-.demo .tag-overlay {
-  inset: 0;
-}
-
-.demo .tag-caption {
-  inset-block-start: -40px;
-  inset-inline-start: 0;
+.demo-result {
+  color: var(--bad);
+  font-size: 0.8125rem;
+  font-weight: 700;
 }
 
 .ticket {
@@ -397,6 +298,112 @@ body[data-source="camera"] .status::before {
 }
 
 /* Controls under the viewfinder */
+
+#scan-results {
+  box-sizing: border-box;
+  block-size: 136px;
+  margin: 6px 10px 0;
+}
+
+#scan-results-title {
+  margin: 0 0 4px;
+  color: var(--paper-dim);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+#scan-results-empty {
+  display: grid;
+  min-block-size: 92px;
+  place-items: center;
+  border: 1px dashed var(--ink-3);
+  border-radius: 12px;
+  color: var(--paper-dim);
+  font-size: .875rem;
+}
+
+#scan-result-list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 100%;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0;
+  padding: 0 2px 3px;
+  list-style: none;
+  scroll-snap-type: inline mandatory;
+  overscroll-behavior-inline: contain;
+}
+
+#scan-result-list:has(li:nth-child(2)) {
+  grid-auto-columns: 91%;
+}
+
+#scan-result-list > li {
+  min-inline-size: 0;
+  scroll-snap-align: start;
+}
+
+.scan-result {
+  --result-color: var(--unsure);
+  display: grid;
+  inline-size: 100%;
+  gap: 4px;
+  padding: 6px 9px;
+  border: 1px solid var(--ink-3);
+  border-radius: 12px;
+  background: var(--ink-2);
+  text-align: start;
+}
+
+.scan-result[data-result="match"] {
+  --result-color: var(--ok);
+}
+
+.scan-result[data-result="mismatch"] {
+  --result-color: var(--bad);
+}
+
+.scan-result:focus-visible {
+  outline-offset: -3px;
+}
+
+.scan-result-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 6px;
+  line-height: 1.15;
+}
+
+.scan-result-name {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  text-wrap: pretty;
+}
+
+.scan-verdict {
+  flex: none;
+  color: var(--result-color);
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.scan-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 8px;
+  font: 500 .875rem/1.15 var(--num);
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-value-label {
+  display: block;
+  color: var(--paper-dim);
+  font: 500 .72rem/1.15 var(--font);
+}
 
 .actions {
   display: flex;
@@ -891,9 +898,29 @@ dialog[open]::backdrop {
     padding: 6px 12px;
   }
 
+  .controls:has(#scan-results:not([hidden])) {
+    inline-size: clamp(12rem, 38vw, 18rem);
+    justify-content: safe center;
+    overflow-y: auto;
+  }
+
+  #scan-results {
+    flex: none;
+    margin: 0;
+  }
+
   .actions {
     flex-direction: column;
     padding: 0;
+  }
+
+  .controls:has(#scan-results:not([hidden])) .actions {
+    flex-direction: row;
+  }
+
+  .controls:has(#scan-results:not([hidden])) .actions .btn {
+    padding-inline: 8px;
+    font-size: .8125rem;
   }
 
   .dock {

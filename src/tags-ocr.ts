@@ -7,7 +7,8 @@ type Range = { start: number; end: number }
 type Line = { text: string; words: (Word & Range)[] }
 type Kind = Offer['kind'] | 'ignore' | 'unsupported'
 type Terms = { kind: Kind; text: string; count: number }
-type Price = Field<Offer> & { heading?: Field<string>; printedBox?: Box }
+type Heading = Field<string> & { lines: Line[]; last: Box }
+type Price = Field<Offer> & { heading?: Heading; printedBox?: Box }
 type Printed = Field<PrintedPrice> & { kind?: Kind }
 
 const currency = '(?:\\$\\s*\\d+(?:\\s*\\.\\s*\\d{1,2})?(?![\\d.]|\\s*\\.\\s*\\d)|\\b\\d+\\s*[¢c](?!\\w))'
@@ -280,6 +281,30 @@ function priceDistance(source: Field<unknown>, price: Price): number {
   return measured
 }
 
+function productHeadings(headings: Field<string>[], prices: Price[]): Heading[] {
+  const products: Heading[] = []
+  for (const heading of headings.sort((a, b) => a.box.y - b.box.y)) {
+    const previous = nearest(products, ({ last }) => {
+      const space = heading.box.y - last.y - last.height
+      if (space < -0.002 || space > Math.max(last.height, heading.box.height) * 0.7
+        || Math.abs(heading.box.x - last.x) > 0.036) return Infinity
+      if (prices.some(({ box }) => center(box) > center(last) && center(box) < center(heading.box)
+        && horizontalGap(last, box) <= 0.045)) return Infinity
+      return distance(last, heading.box)
+    })
+    if (previous) {
+      previous.value += ` ${heading.value}`
+      previous.box = union([previous.box, heading.box])
+      previous.last = heading.box
+      previous.lines.push(heading.line)
+      previous.confidence = Math.max(previous.confidence, heading.confidence)
+    } else {
+      products.push({ ...heading, lines: [heading.line], last: heading.box })
+    }
+  }
+  return products
+}
+
 function resize({ x, y, width, height }: Box, scale: number): Box {
   return { x: x * scale, y: y * scale, width: width * scale, height: height * scale }
 }
@@ -290,9 +315,9 @@ export function readTags(words: Word[]): Tag[] {
   const scale = Math.min(1, 0.03 / (heights[heights.length >> 1] || 1))
   const rows = readLines(words.map((word) => ({ ...word, box: resize(word.box, scale) }))).map(lineFields)
   const prices = rows.flatMap((row) => row.prices)
-  const headings = rows.flatMap((row) => row.heading ? [row.heading] : [])
-  const headingDistance = (entry: Field<unknown>, heading: Field<string>) => {
-    if (entry.line === heading.line) return distance(entry.box, heading.box) * 0.6
+  const headings = productHeadings(rows.flatMap((row) => row.heading ? [row.heading] : []), prices)
+  const headingDistance = (entry: Field<unknown>, heading: Heading) => {
+    if (heading.lines.includes(entry.line)) return distance(entry.box, heading.box) * 0.6
     if (horizontalGap(entry.box, heading.box) > 0.06) return Infinity
     return distance(entry.box, heading.box)
   }
@@ -336,6 +361,9 @@ export function readTags(words: Word[]): Tag[] {
       if (owner && owner !== entry.heading) return Infinity
       if (entry.line !== unit.line && horizontalGap(unit.box, entry.box) > 0.045
         && (!entry.heading || horizontalGap(unit.box, entry.heading.box) > 0.045)) return Infinity
+      if (owner && owner.lines.length > 1 && entry.box.y < owner.box.y && unit.box.y >= owner.last.y) {
+        return Math.min(priceDistance(unit, entry), distance(entry.box, owner.box) + distance(unit.box, owner.last))
+      }
       return priceDistance(unit, entry)
     }, 0.155)
     if (!price) continue
@@ -355,7 +383,7 @@ export function readTags(words: Word[]): Tag[] {
     heading: headingFor(size),
     price: headings.length ? undefined : nearest(prices, (entry) => distance(size.box, entry.box)),
   }))
-  const groups = new Map<Price | Field<string>, Price[]>()
+  const groups = new Map<Price | Heading, Price[]>()
   for (const price of prices) {
     const sameLineOffer = !price.heading && nearest(prices, (entry) => {
       if (entry === price || entry.heading || entry.value.kind === price.value.kind || entry.line !== price.line) return Infinity

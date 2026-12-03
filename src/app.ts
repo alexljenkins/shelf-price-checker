@@ -1,6 +1,6 @@
 import { capturePhoto, snapshotFrame } from './capture';
 import { createTrip } from './compare';
-import { annotationsFor, displayOverlays } from './overlay';
+import { annotationsFor, displayScanResults } from './overlay';
 import { manualTag, renderReview } from './review';
 import { createScanner } from './scanner';
 import { createScannerSetup } from './scanner-setup';
@@ -17,7 +17,9 @@ function element<T extends HTMLElement>(id: string): T {
 const camera = element<HTMLVideoElement>('camera');
 const photo = element<HTMLImageElement>('photo-preview');
 const viewfinder = element('viewfinder');
-const overlays = element('overlays');
+const results = element('scan-results');
+const resultList = element('scan-result-list');
+const resultsEmpty = element('scan-results-empty');
 const cameraStart = element<HTMLButtonElement>('camera-start');
 const resume = element<HTMLButtonElement>('resume-camera');
 const shutter = element<HTMLButtonElement>('shutter');
@@ -38,7 +40,6 @@ const captureDownload = element<HTMLAnchorElement>('capture-download');
 const flash = element('capture-flash');
 
 let source: 'idle' | 'camera' | 'photo' = 'idle';
-let lastReading: Reading | undefined;
 let tags: Tag[] = [];
 let changing = 0;
 let captureUrl: string | undefined;
@@ -73,24 +74,25 @@ const scanner = createScanner(camera, {
 });
 const setupScanner = createScannerSetup(element<HTMLDialogElement>('scanner-setup'), scanner.prepare);
 
-function renderOverlays() {
-  if (!lastReading) {
-    overlays.replaceChildren();
-    return;
-  }
-  displayOverlays(overlays, tags, lastReading, source === 'photo' ? 'contain' : 'cover', tag => openReview(tag));
+function renderResults() {
+  resultsEmpty.hidden = tags.length > 0;
+  resultsEmpty.textContent = source === 'photo' ? 'Results from this photo appear here.' : 'Aim at the shelf label.';
+  displayScanResults(resultList, tags, index => openReview(tags[index]));
 }
 
 const tagCount = (read: Tag[]) => read.length === 1 ? '1 tag read' : `${read.length} tags read`;
 
 function applyReading(reading: Reading) {
-  lastReading = reading;
-  tags = parseTags(reading.words).map(trip.confirmed);
-  renderOverlays();
-  recordTags(tags);
-  if (tags.length) announce(tagCount(tags));
-  else if (reading.words.some(word => word.confidence >= 60)) announce('Text read. No shelf price found. Fit the whole tag in view.');
-  else announce(source === 'photo' ? 'No tags read. Try a sharper photo or enter the numbers.' : 'Hold steady near the shelf tags');
+  const read = parseTags(reading.words).map(trip.confirmed);
+  if (read.length || source === 'photo') {
+    tags = read;
+    renderResults();
+  }
+  recordTags(read);
+  if (read.length) announce(tagCount(read));
+  else if (reading.words.some(word => word.confidence >= 60)) announce('No shelf price found. Fit the whole label in view.');
+  else announce(source === 'photo' ? 'No label read. Try a closer photo.' : 'Aim at a shelf label');
+  return read;
 }
 
 function recordTags(scanned: Tag[]) {
@@ -106,6 +108,8 @@ function present(next: typeof source) {
   document.body.dataset.source = next;
   camera.hidden = next !== 'camera';
   photo.hidden = next !== 'photo';
+  results.hidden = next === 'idle';
+  renderResults();
   resume.hidden = next !== 'photo';
   cameraStart.hidden = next !== 'idle';
   shutter.disabled = next === 'idle';
@@ -116,9 +120,8 @@ function present(next: typeof source) {
 
 function resetReading() {
   packTag = undefined;
-  lastReading = undefined;
   tags = [];
-  overlays.replaceChildren();
+  renderResults();
 }
 
 function updateScanning() {
@@ -187,14 +190,14 @@ function openReview(tag: Tag, pack?: Quantity) {
     const index = tags.indexOf(tag);
     if (index !== -1) {
       tags[index] = adjusted;
-      renderOverlays();
+      renderResults();
     }
     review.close();
     announce('Saved to Compare');
   }, source === 'camera' && !!tag.offers.length ? () => {
     packTag = tag;
     tags = [];
-    renderOverlays();
+    renderResults();
     review.close();
     updateScanning();
     announce('Aim at the net weight or volume, then tap the shutter');
@@ -244,8 +247,8 @@ async function takePhoto() {
     if (source === 'camera') {
       announce('Photo taken. Checking tags');
       try {
-        capturedTags = parseTags((await scanner.read(frame)).words).map(trip.confirmed);
-        if (operation === changing) recordTags(capturedTags);
+        const reading = await scanner.read(frame);
+        capturedTags = operation === changing ? applyReading(reading) : parseTags(reading.words).map(trip.confirmed);
       } catch {
         // An unreadable frame can still be saved as a photo.
       }
@@ -342,7 +345,6 @@ window.addEventListener('pageshow', event => {
   }
 });
 document.addEventListener('visibilitychange', updateScanning);
-new ResizeObserver(renderOverlays).observe(viewfinder);
 present('idle');
 renderCompare();
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

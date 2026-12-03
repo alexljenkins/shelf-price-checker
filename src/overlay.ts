@@ -1,83 +1,78 @@
-import { mapSourceBox } from './capture';
 import { money, perUnit } from './compare';
 import type { Annotation } from './capture';
-import type { Box, Reading } from './scanner';
-import { checkTag, preferredOffer } from './tags';
+import { checkTag, formatQuantity, preferredOffer } from './tags';
 import type { Tag } from './tags';
-
-const overlaps = (a: Box, b: Box) => (
-  a.x < b.x + b.width && a.x + a.width > b.x
-  && a.y < b.y + b.height && a.y + a.height > b.y
-);
 
 function tagDetails(tag: Tag) {
   const offer = preferredOffer(tag);
   const check = offer ? checkTag(tag, offer) : undefined;
-  const value = check?.basis && check.calculatedCents !== undefined
+  const calculated = check?.basis && check.calculatedCents !== undefined
     ? perUnit(check.calculatedCents, check.basis)
-    : offer ? money(offer.priceCents) : '';
-  const mismatch = check?.status === 'mismatch';
-  const known = check?.status === 'match' || mismatch;
-  const label = known ? value : offer ? `Check ${money(offer.priceCents)}` : 'Check tag';
-  const result: Annotation['result'] = mismatch ? 'mismatch' : known ? 'match' : 'unverified';
-  return { label, mismatch, result };
+    : undefined;
+  const result = check?.status ?? 'unverified';
+  const shelfPrice = offer ? money(offer.priceCents) : undefined;
+  const printed = offer?.printed ? perUnit(offer.printed.cents, offer.printed) : undefined;
+  const size = tag.quantity ? formatQuantity(tag.quantity) : undefined;
+  const label = result === 'unverified' ? (shelfPrice ? `Check ${shelfPrice}` : 'Check tag') : calculated ?? '';
+  return { name: tag.name || 'Shelf tag', result, label, shelfPrice, size, printed, calculated };
 }
 
 export function annotationsFor(tags: Tag[]): Annotation[] {
   return tags.map(tag => {
-    const { label, mismatch, result } = tagDetails(tag);
-    return { box: tag.box, result, label: `${tag.name || 'Shelf tag'} · ${mismatch ? 'Calculated ' : ''}${label}` };
+    const { name, label, result } = tagDetails(tag);
+    return { box: tag.box, result, label: `${name} · ${result === 'mismatch' ? 'Calculated ' : ''}${label}` };
   });
 }
 
-export function displayOverlays(
-  layer: HTMLElement,
-  tags: Tag[],
-  size: Pick<Reading, 'width' | 'height'>,
-  fit: 'contain' | 'cover',
-  onReview: (tag: Tag) => void,
-) {
-  const width = layer.clientWidth;
-  const height = layer.clientHeight;
-  const entries = tags.map(tag => ({
-    tag, box: mapSourceBox(tag.box, size.width, size.height, width, height, fit),
-  })).filter(({ box }) => overlaps(box, { x: 0, y: 0, width, height }));
-  const occupied = entries.map(entry => entry.box);
+export function displayScanResults(list: HTMLElement, tags: Tag[], onReview: (index: number) => void) {
+  const details = tags.map(tagDetails);
+  const key = JSON.stringify(details);
+  if (list.dataset.values === key) return;
+  list.dataset.values = key;
+  const scroll = list.scrollLeft;
   const content = document.createDocumentFragment();
-
-  for (const [index, { tag, box }] of entries.entries()) {
-    const { label, mismatch, result } = tagDetails(tag);
+  for (const [index, detail] of details.entries()) {
+    const { name, result, label, shelfPrice, size, printed, calculated } = detail;
+    const item = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'tag-overlay';
+    button.className = 'scan-result';
     button.dataset.result = result;
-    button.setAttribute('aria-label', `${tag.name || 'Shelf tag'} · ${mismatch ? 'Unit price mismatch. Calculated ' : ''}${label}`);
-    button.style.left = `${box.x}px`;
-    button.style.top = `${box.y}px`;
-    button.style.width = `${box.width}px`;
-    button.style.height = `${box.height}px`;
-    button.addEventListener('click', () => onReview(tag));
-    content.append(button);
+    button.setAttribute('aria-label', `${name} · ${result === 'mismatch' ? 'Unit price mismatch. Calculated ' : ''}${label}`);
+    button.setAttribute('aria-describedby', `scan-values-${index}`);
+    button.addEventListener('click', () => onReview(index));
 
-    const widthNeeded = Math.min(width - 16, Math.max(110, label.length * 8.4 + 28));
-    const x = Math.max(8, Math.min(box.x, width - widthNeeded - 8));
-    const positions = [box.y - 40, box.y + box.height + 8];
-    const captionBox = positions.map(y => ({ x, y, width: widthNeeded, height: 32 }))
-      .find(candidate => candidate.y >= 8 && candidate.y + candidate.height <= height - 8
-        && !occupied.some(other => overlaps(other, candidate)));
-    if (!captionBox) continue;
+    const header = document.createElement('span');
+    header.className = 'scan-result-header';
+    const title = document.createElement('strong');
+    title.className = 'scan-result-name';
+    title.textContent = name;
+    const verdict = document.createElement('span');
+    verdict.className = 'scan-verdict';
+    verdict.textContent = { match: 'Matches', mismatch: 'Mismatch', unverified: 'Check details' }[result];
+    header.append(title, verdict);
 
-    occupied.push(captionBox);
-    const caption = document.createElement('span');
-    caption.className = 'tag-caption';
-    caption.dataset.result = button.dataset.result;
-    caption.setAttribute('aria-hidden', 'true');
-    caption.textContent = mismatch ? `!  ${label}` : label;
-    caption.style.left = `${captionBox.x}px`;
-    caption.style.top = `${captionBox.y}px`;
-    caption.style.maxWidth = `${captionBox.width}px`;
-    caption.style.zIndex = String(index + 1);
-    content.append(caption);
+    const values = document.createElement('span');
+    values.className = 'scan-values';
+    values.id = `scan-values-${index}`;
+    const fields = [
+      ['Shelf price', shelfPrice], ['Pack size', size], ['Printed unit price', printed], ['Calculated unit price', calculated],
+    ] as const;
+    for (const [label, value] of fields) {
+      const field = document.createElement('span');
+      const valueLabel = document.createElement('span');
+      valueLabel.className = 'scan-value-label';
+      valueLabel.textContent = label;
+      const amount = document.createElement('strong');
+      amount.textContent = value ?? 'Not read';
+      field.append(valueLabel, amount);
+      values.append(field);
+    }
+
+    button.append(header, values);
+    item.append(button);
+    content.append(item);
   }
-  layer.replaceChildren(content);
+  list.replaceChildren(content);
+  list.scrollLeft = scroll;
 }

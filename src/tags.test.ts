@@ -102,6 +102,45 @@ test('checks one tag that fills the frame', () => {
   ]) assert.ok(Math.abs(actual - expected) < 1e-9)
 })
 
+test('reads a close-up price above a multiline product name and Litre below it', () => {
+  const photoWord = (text: string, x: number, y: number, width: number, height: number, confidence = 95) => (
+    word(text, x / 1080, y / 1920, width / 1080, confidence, height / 1920)
+  )
+  const tagWords = [
+    photoWord('4x250 mL', 45, 525, 355, 65),
+    photoWord('5.69', 208, 907, 652, 270),
+    photoWord('THE', 91, 1181, 102, 44),
+    photoWord('GOOD', 212, 1182, 152, 46),
+    photoWord('CULTURE', 384, 1185, 242, 47),
+    photoWord('SOCIETY', 642, 1188, 228, 52),
+    photoWord('Mango', 95, 1249, 239, 72),
+    photoWord('Passionfruit', 357, 1249, 424, 64),
+    photoWord('Kombucha', 98, 1345, 212, 38, 69),
+    photoWord('4x250ml', 327, 1351, 178, 35),
+    photoWord('$5.69', 100, 1452, 125, 40),
+    photoWord('per', 242, 1464, 69, 41),
+    photoWord('Litre', 334, 1460, 96, 36),
+  ]
+  const tags = parseTags(tagWords)
+  assert.equal(tags.length, 1)
+  const [tag] = tags
+  assert.equal(tag.name, 'THE GOOD CULTURE SOCIETY Mango Passionfruit Kombucha')
+  assert.deepEqual(tag.quantity, { amount: 1000, unit: 'mL' })
+  assert.equal(tag.offers[0].priceCents, 569)
+  assert.deepEqual(tag.offers[0].printed, { cents: 569, amount: 1000, unit: 'mL' })
+  assert.equal(checkTag(tag, tag.offers[0]).status, 'unverified')
+  assert.equal(checkTag(tag, tag.offers[0]).calculatedCents, 569)
+  assert.ok(tag.box.y > 0.45)
+
+  const [withDollar] = parseTags([...tagWords, photoWord('$', 94, 900, 82, 144)])
+  assert.deepEqual(checkTag(withDollar, withDollar.offers[0]), {
+    status: 'match', calculatedCents: 569, basis: { amount: 1000, unit: 'mL' },
+  })
+
+  const [uncertain] = parseTags(tagWords.map((entry) => entry.text !== '$5.69' ? entry : { ...entry, text: '55.69' }))
+  assert.equal(checkTag(uncertain, uncertain.offers[0]).status, 'unverified')
+})
+
 test('an adjacent product with no usable selling price keeps its own label numbers', () => {
   const [first] = parseTags([
     word('Ground Coffee', 0.1, 0.1, 0.18),

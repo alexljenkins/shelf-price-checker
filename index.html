@@ -24,7 +24,6 @@
     <section id="viewfinder" class="viewfinder" aria-label="Camera view">
       <video id="camera" muted playsinline autoplay disablepictureinpicture></video>
       <img id="photo-preview" alt="Opened photo of a shelf" hidden>
-      <div id="overlays"></div>
 
       <div class="onboard">
         <div class="demo" aria-hidden="true">
@@ -33,11 +32,10 @@
             <span class="ticket-price">$10.00</span>
             <span class="ticket-unit">$3.20 per 100 g</span>
           </div>
-          <span class="tag-overlay" data-result="mismatch"></span>
-          <span class="tag-caption" data-result="mismatch">! $4.00 / 100 g</span>
+          <span class="demo-result">Calculated $4.00 / 100 g</span>
         </div>
-        <h2>Check the unit price on every shelf tag</h2>
-        <p>Point the camera at a shelf. The page reads each tag in view and redoes the maths. Video stays on this phone.</p>
+        <h2>Check shelf unit prices</h2>
+        <p>Aim at a shelf label. The camera picks a frame and shows the prices below. Video stays on this phone.</p>
         <button id="camera-start" class="btn btn-primary" type="button">Start camera</button>
         <p class="fine">Chrome asks for the camera once. No camera? Open a photo or try the sample below.</p>
       </div>
@@ -47,6 +45,11 @@
     </section>
 
     <footer class="controls">
+      <section id="scan-results" aria-labelledby="scan-results-title" hidden>
+        <h2 id="scan-results-title">Last scan</h2>
+        <p id="scan-results-empty">Aim at the shelf label.</p>
+        <ul id="scan-result-list"></ul>
+      </section>
       <div class="actions">
         <button id="photo-button" class="btn" type="button">Open photo</button>
         <input id="photo-input" type="file" accept="image/*" hidden>

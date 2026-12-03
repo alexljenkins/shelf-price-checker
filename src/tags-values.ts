@@ -1,6 +1,6 @@
 import type { Quantity } from './tags'
 
-export const quantityUnits = '(?:each|kg|mg|ml|cl|g|l|ea|pk|pack|pieces?|pc)'
+export const quantityUnits = '(?:each|kg|mg|ml|cl|g|lit(?:re|er)s?|l|ea|pk|pack|pieces?|pc)'
 const quantityPattern = new RegExp(
   `^(?:(\\d+)\\s*[x×]\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(${quantityUnits})$`, 'i',
 )
@@ -12,7 +12,7 @@ export function parseQuantity(value: string): Quantity | undefined {
   if (!match) return
 
   const [, count = '1', amount, suffix] = match
-  const unit = suffix.toLowerCase()
+  const unit = suffix.toLowerCase().replace(/^lit(?:re|er)s?$/, 'l')
   const scale = ({ kg: 3, mg: -3, l: 3, cl: 1 } as Record<string, number>)[unit] ?? 0
   const [whole, decimal = ''] = amount.replace(',', '.').split('.')
   const digits = BigInt(whole + decimal) * BigInt(count)

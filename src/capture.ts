@@ -6,32 +6,6 @@ export type Annotation = {
   result: 'match' | 'mismatch' | 'unverified'
 }
 
-// Coordinates are relative to the media element's content box. Cover can extend past it.
-export function mapSourceBox(
-  box: Box,
-  sourceWidth: number,
-  sourceHeight: number,
-  targetWidth: number,
-  targetHeight: number,
-  fit: 'cover' | 'contain',
-): Box {
-  if (Math.min(sourceWidth, sourceHeight, targetWidth, targetHeight) <= 0) {
-    return { x: 0, y: 0, width: 0, height: 0 }
-  }
-
-  const fitScale = fit === 'cover' ? Math.max : Math.min
-  const scale = fitScale(targetWidth / sourceWidth, targetHeight / sourceHeight)
-  const width = sourceWidth * scale
-  const height = sourceHeight * scale
-
-  return {
-    x: box.x * width + (targetWidth - width) / 2,
-    y: box.y * height + (targetHeight - height) / 2,
-    width: box.width * width,
-    height: box.height * height,
-  }
-}
-
 const PHOTO_LIMIT = 1920
 const EXPORT_LIMIT = 2304
 const resultColor = { match: '#128360', mismatch: '#d51e41', unverified: '#9a5b00' }
