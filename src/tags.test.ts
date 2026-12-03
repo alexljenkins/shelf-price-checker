@@ -70,12 +70,36 @@ test('checks four similarly sized products in a two-row shelf grid', () => {
       calculatedCents: entry.expected,
       basis: { amount: 100, unit: 'g' },
     })
-    assert.equal(annotations[index]?.mismatch, entry.mismatch)
+    assert.equal(annotations[index]?.result, entry.mismatch ? 'mismatch' : 'match')
     assert.deepEqual(annotations[index]?.box, tag.box)
     assert.equal(tag.box.x, entry.x)
     assert.equal(tag.box.y, entry.y)
     assert.ok(tag.box.y + tag.box.height < entry.y + 0.13)
   }
+})
+
+test('checks one tag that fills the frame', () => {
+  // The words Tesseract read from a close-up photo of a single tag.
+  const [tag, ...others] = parseTags([
+    word('Plain', 0.101, 0.129, 0.136, 96, 0.082),
+    word('Flour', 0.269, 0.129, 0.149, 95, 0.082),
+    word('1', 0.444, 0.131, 0.027, 96, 0.078),
+    word('kg', 0.5, 0.129, 0.064, 96, 0.102),
+    word('$2.80', 0.109, 0.318, 0.56, 96, 0.289),
+    word('$0.28', 0.099, 0.702, 0.14, 96, 0.082),
+    word('per', 0.263, 0.72, 0.079, 84, 0.069),
+    word('100', 0.364, 0.704, 0.09, 84, 0.067),
+    word('g', 0.477, 0.72, 0.026, 89, 0.069),
+  ])
+  assert.equal(others.length, 0)
+  assert.equal(tag.name, 'Plain Flour')
+  assert.deepEqual(tag.quantity, { amount: 1000, unit: 'g' })
+  assert.deepEqual(checkTag(tag, tag.offers[0]), {
+    status: 'match', calculatedCents: 28, basis: { amount: 100, unit: 'g' },
+  })
+  for (const [actual, expected] of [
+    [tag.box.x, 0.099], [tag.box.y, 0.129], [tag.box.x + tag.box.width, 0.669], [tag.box.y + tag.box.height, 0.789],
+  ]) assert.ok(Math.abs(actual - expected) < 1e-9)
 })
 
 test('an adjacent product with no usable selling price keeps its own label numbers', () => {
@@ -89,6 +113,11 @@ test('an adjacent product with no usable selling price keeps its own label numbe
   assert.equal(first.quantity, undefined)
   assert.equal(first.offers[0].printed, undefined)
   assert.equal(checkTag(first, first.offers[0]).status, 'unverified')
+})
+
+test('a tag with no printed unit price still gets a photo outline', () => {
+  const tags = parseTags(coffee().slice(0, 4))
+  assert.deepEqual(annotationsFor(tags), [{ box: tags[0].box, result: 'unverified', label: 'Ground Coffee · Check $10.00' }])
 })
 
 test('withholds a mismatch when a digit has low OCR confidence', () => {
@@ -197,4 +226,31 @@ test('reads only a plausible net quantity from the pack scan', () => {
   assert.deepEqual(findPackQuantity(label), { amount: 750, unit: 'g' })
   assert.equal(findPackQuantity(label.slice(1)), undefined)
   assert.equal(findPackQuantity([...label, word('Net weight 800 g', 0.1, 0.5, 0.25)]), undefined)
+})
+
+test('shows a plain decimal price for confirmation without flagging or saving it', () => {
+  const [tag] = parseTags([
+    word('Plain Flour', 0.1, 0.08, 0.19),
+    word('1 kg', 0.3, 0.08, 0.058),
+    word('2.80', 0.1, 0.142, 0.16, 95, 0.06),
+    word('28c per 100g', 0.1, 0.222, 0.15),
+  ])
+  assert.equal(tag.name, 'Plain Flour')
+  assert.equal(tag.offers[0].priceCents, 280)
+  assert.equal(tag.offers[0].uncertain, true)
+  assert.equal(checkTag(tag, tag.offers[0]).status, 'unverified')
+  assert.equal(annotationsFor([tag])[0].result, 'unverified')
+})
+
+test('shows large dollars with smaller raised cents without a currency symbol', () => {
+  const [tag] = parseTags([
+    word('Plain Flour', 0.101, 0.129, 0.32, 96, 0.082),
+    word('1 kg', 0.44, 0.129, 0.12, 96, 0.082),
+    word('2', 0.109, 0.322, 0.069, 75, 0.238),
+    word('80', 0.24, 0.336, 0.11, 75, 0.116),
+    word('28c per 100g', 0.099, 0.704, 0.35, 91, 0.082),
+  ])
+  assert.equal(tag.offers[0].priceCents, 280)
+  assert.equal(checkTag(tag, tag.offers[0]).status, 'unverified')
+  assert.equal(parseTags([word('Serving size 2.80 g', 0.1, 0.1, 0.2)]).length, 0)
 })

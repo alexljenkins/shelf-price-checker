@@ -18,17 +18,15 @@ function tagDetails(tag: Tag) {
     : offer ? money(offer.priceCents) : '';
   const mismatch = check?.status === 'mismatch';
   const known = check?.status === 'match' || mismatch;
-  const label = known ? value : 'Check tag';
-  return { label, value, mismatch, known };
+  const label = known ? value : offer ? `Check ${money(offer.priceCents)}` : 'Check tag';
+  const result: Annotation['result'] = mismatch ? 'mismatch' : known ? 'match' : 'unverified';
+  return { label, mismatch, result };
 }
 
 export function annotationsFor(tags: Tag[]): Annotation[] {
-  return tags.flatMap(tag => {
-    const { value, mismatch, known } = tagDetails(tag);
-    return known ? [{
-      box: tag.box, mismatch,
-      label: `${tag.name || 'Shelf tag'} · ${mismatch ? 'Calculated ' : ''}${value}`,
-    }] : [];
+  return tags.map(tag => {
+    const { label, mismatch, result } = tagDetails(tag);
+    return { box: tag.box, result, label: `${tag.name || 'Shelf tag'} · ${mismatch ? 'Calculated ' : ''}${label}` };
   });
 }
 
@@ -48,11 +46,11 @@ export function displayOverlays(
   const content = document.createDocumentFragment();
 
   for (const [index, { tag, box }] of entries.entries()) {
-    const { label, mismatch, known } = tagDetails(tag);
+    const { label, mismatch, result } = tagDetails(tag);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'tag-overlay';
-    button.dataset.result = mismatch ? 'mismatch' : known ? 'match' : 'unverified';
+    button.dataset.result = result;
     button.setAttribute('aria-label', `${tag.name || 'Shelf tag'} · ${mismatch ? 'Unit price mismatch. Calculated ' : ''}${label}`);
     button.style.left = `${box.x}px`;
     button.style.top = `${box.y}px`;

@@ -43,12 +43,12 @@ test('annotated JPEG keeps the tag readable and snapshots a playing video', asyn
         {
           box: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
           label: 'Harbour Coffee Limited Release Single Origin Ground Coffee · Calculated $4.00 / 100 g',
-          mismatch: true,
+          result: 'mismatch',
         },
         {
           box: { x: 0.75, y: 0.25, width: 0.2, height: 0.5 },
           label: 'Corner Coffee · $7.90 / 100 g',
-          mismatch: false,
+          result: 'match',
         },
       ])
       background = '#0000ff'

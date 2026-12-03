@@ -13,6 +13,8 @@ type Torch = { torch?: boolean | boolean[] };
 const motionInterval = 125;
 const signatureWidth = 40;
 const signatureHeight = 28;
+// Samples along each cell edge. One sample per cell skips pixels, so fine print flickers when the view shifts slightly.
+const cellSamples = 8;
 
 function sourceSize(source: Source): Size {
   if (source instanceof HTMLVideoElement) {
@@ -35,11 +37,13 @@ function visibleCrop(video: HTMLVideoElement, { width, height }: Size): Box {
   return { x: (width - cropWidth) / 2, y: (height - cropHeight) / 2, width: cropWidth, height: cropHeight };
 }
 
+function resized(before: Frame, after: Frame): boolean {
+  return before.width !== after.width || before.height !== after.height
+    || Math.abs(before.crop.width - after.crop.width) > 2 || Math.abs(before.crop.height - after.crop.height) > 2;
+}
+
 function viewChanged(before: Frame, after: Frame): boolean {
-  if (before.width !== after.width || before.height !== after.height
-    || Math.abs(before.crop.width - after.crop.width) > 2 || Math.abs(before.crop.height - after.crop.height) > 2) {
-    return true;
-  }
+  if (resized(before, after)) return true;
 
   // Check quadrants as well as the whole image. A nearby tag can move in just one corner.
   const quadrantDifference = [0, 0, 0, 0];
@@ -52,6 +56,31 @@ function viewChanged(before: Frame, after: Frame): boolean {
   }
   return difference / after.pixels.length > 6
     || quadrantDifference.some((sum) => sum / (after.pixels.length / 4) > 14);
+}
+
+// A hand-held view slides while a read runs. The read stays valid within 2 signature cells, about 5% of the view.
+export function viewMoved(before: Frame, after: Frame): boolean {
+  if (resized(before, after)) return true;
+  // Mean difference where the two overlap, with `other` slid by whole cells.
+  const difference = (other: Frame, slideX: number, slideY: number) => {
+    let sum = 0;
+    let count = 0;
+    for (let y = Math.max(0, slideY); y < signatureHeight + Math.min(0, slideY); y += 1) {
+      for (let x = Math.max(0, slideX); x < signatureWidth + Math.min(0, slideX); x += 1) {
+        sum += Math.abs(before.pixels[y * signatureWidth + x] - other.pixels[(y - slideY) * signatureWidth + x - slideX]);
+        count += 1;
+      }
+    }
+    return sum / count;
+  };
+  // A slide that ends between cells can differ by half the contrast of neighbouring cells.
+  const limit = Math.max(6, (difference(before, 1, 0) + difference(before, 0, 1)) / 2);
+  for (let slideY = -2; slideY <= 2; slideY += 1) {
+    for (let slideX = -2; slideX <= 2; slideX += 1) {
+      if (difference(after, slideX, slideY) <= limit) return false;
+    }
+  }
+  return true;
 }
 
 function drawCrop(context: CanvasRenderingContext2D, source: Source, crop: Box): void {
@@ -121,8 +150,8 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
 }) {
   const context = canvasContext();
   const motion = canvasContext({ willReadFrequently: true });
-  motion.canvas.width = signatureWidth;
-  motion.canvas.height = signatureHeight;
+  motion.canvas.width = signatureWidth * cellSamples;
+  motion.canvas.height = signatureHeight * cellSamples;
 
   let worker: Worker | undefined;
   let work: Promise<Reading> | undefined;
@@ -187,11 +216,14 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     if (!size.width || !size.height || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
     const crop = visibleCrop(video, size);
     drawCrop(motion, video, crop);
-    const rgba = motion.getImageData(0, 0, signatureWidth, signatureHeight).data;
-    const pixels = new Uint8Array(signatureWidth * signatureHeight);
-    for (let i = 0; i < pixels.length; i += 1) {
-      pixels[i] = (rgba[i * 4] * 54 + rgba[i * 4 + 1] * 183 + rgba[i * 4 + 2] * 19) >> 8;
+    const { width, height } = motion.canvas;
+    const rgba = motion.getImageData(0, 0, width, height).data;
+    const sums = new Uint32Array(signatureWidth * signatureHeight);
+    for (let i = 0; i < width * height; i += 1) {
+      const cell = Math.floor(i / width / cellSamples) * signatureWidth + Math.floor(i % width / cellSamples);
+      sums[cell] += rgba[i * 4] * 54 + rgba[i * 4 + 1] * 183 + rgba[i * 4 + 2] * 19;
     }
+    const pixels = Uint8Array.from(sums, (sum) => sum / (256 * cellSamples * cellSamples));
     return { ...size, crop, pixels };
   }
 
@@ -261,15 +293,15 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     if (!frame) return;
     const still = previousFrame && !viewChanged(previousFrame, frame);
     previousFrame = frame;
-    if (activeFrame && viewChanged(activeFrame, frame)) {
+    if (activeFrame && viewMoved(activeFrame, frame)) {
       activeFrame = undefined;
     }
-    if (sampledFrame && viewChanged(sampledFrame, frame)) {
+    if (sampledFrame && viewMoved(sampledFrame, frame)) {
       sampledFrame = undefined;
       weakReads = 0;
       nextScan = 0;
     }
-    if (displayedFrame && viewChanged(displayedFrame, frame)) {
+    if (displayedFrame && viewMoved(displayedFrame, frame)) {
       displayedFrame = undefined;
       callbacks.onReading({ words: [], width: frame.width, height: frame.height, elapsedMs: 0 });
     }
@@ -292,7 +324,7 @@ export function createScanner(video: HTMLVideoElement, callbacks: {
     void recognize(video, { width: frame.width, height: frame.height }, crop, isCurrent, true, recover)
       .then((reading) => {
         const current = frameSignature();
-        if (!isCurrent() || !current || viewChanged(frame, current)) return;
+        if (!isCurrent() || !current || viewMoved(frame, current)) return;
         const foundPrice = hasPriceText(reading.words);
         const enoughText = foundPrice && reading.words.filter(({ confidence }) => confidence >= 45).length >= 5;
         sampledFrame = frame;

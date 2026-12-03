@@ -6,6 +6,8 @@ Open the page in Android Chrome and allow the camera. Hold the phone steady near
 
 On the first scan, choose **Standard** for small print or **Fast** for a smaller download. The setup screen shows bytes received and percent complete before opening the camera. The browser keeps completed files and reuses them on later visits. You can change the choice under **Scanner model**.
 
+An amber outline marks a price that needs confirmation. Tap it to check the numbers before saving it to Compare. Saved photos include amber outlines so you can see which tags need a check.
+
 The app checks the label's arithmetic. Where the tag and pack disagree, confirm that they describe the same product. The camera cannot check the checkout price or weigh a pack.
 
 ## Run locally

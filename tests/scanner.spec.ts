@@ -93,6 +93,48 @@ test('checks live camera frames and keeps the same stream playing during shutter
     && (video.srcObject as MediaStream).getVideoTracks()[0].readyState === 'live')).toBe(true);
 });
 
+test('shows a slow read when a hand-held camera sways during it', async ({ page }) => {
+  await page.addInitScript(() => {
+    // A phone takes seconds to read a frame. Hold each result back to match.
+    const BrowserWorker = Worker;
+    window.Worker = class extends BrowserWorker {
+      set onmessage(handler: (event: MessageEvent) => void) {
+        super.onmessage = event => {
+          if (event.data?.action === 'recognize' && event.data.status === 'resolve') setTimeout(() => handler(event), 1_500);
+          else handler(event);
+        };
+      }
+    };
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+      const image = new Image();
+      image.src = 'sample-shelf.png';
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const drawing = canvas.getContext('2d')!;
+      const draw = () => {
+        // The view circles by 14 px, so it never returns to where a read started.
+        const turn = performance.now() / 3_000 * 2 * Math.PI;
+        drawing.drawImage(image, Math.round(Math.cos(turn) * 14), Math.round(Math.sin(turn) * 14));
+        requestAnimationFrame(draw);
+      };
+      draw();
+      return canvas.captureStream(30);
+    } });
+  });
+
+  await page.goto('/');
+  await page.locator('#camera-start').click();
+  await page.getByRole('button', { name: /^Standard/ }).click();
+  // The verdict depends on how sharp each moving frame is. This test is about the read reaching the screen.
+  const tag = page.getByRole('button', { name: /Harbour Coffee/ });
+  await expect(tag).toBeVisible({ timeout: 6_000 });
+  await expect(page.locator('#scanner-status')).toHaveText('2 tags read');
+  await page.waitForTimeout(3_000);
+  await expect(tag).toBeVisible();
+});
+
 test('shows real download progress with the camera off and reuses the smaller scanner', async ({ browser, baseURL }) => {
   const context = await browser.newContext({ ...devices['Pixel 7'], baseURL, serviceWorkers: 'block' });
   try {
@@ -137,4 +179,16 @@ test('shows real download progress with the camera off and reuses the smaller sc
   } finally {
     await context.close();
   }
+});
+
+test('outlines a price with no currency symbol and asks for confirmation', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#photo-input').setInputFiles('tests/plain-shelf-label.png');
+  await page.getByRole('button', { name: /^Standard/ }).click();
+  const tag = page.getByRole('button', { name: 'Plain Flour · Check $2.80' });
+  await expect(tag).toHaveAttribute('data-result', 'unverified', { timeout: 15_000 });
+  await expect(page.locator('#compare-count')).toHaveText('0');
+  await tag.click();
+  await expect(page.getByLabel('Selling price')).toHaveValue('$2.80');
+  await expect(page.getByRole('dialog')).toBeVisible();
 });

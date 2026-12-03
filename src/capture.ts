@@ -3,7 +3,7 @@ import type { Box } from './scanner'
 export type Annotation = {
   box: Box
   label: string
-  mismatch: boolean
+  result: 'match' | 'mismatch' | 'unverified'
 }
 
 // Coordinates are relative to the media element's content box. Cover can extend past it.
@@ -34,6 +34,7 @@ export function mapSourceBox(
 
 const PHOTO_LIMIT = 1920
 const EXPORT_LIMIT = 2304
+const resultColor = { match: '#128360', mismatch: '#d51e41', unverified: '#9a5b00' }
 type PhotoSource = HTMLVideoElement | HTMLImageElement | HTMLCanvasElement
 
 function photoSize(source: PhotoSource): { width: number; height: number } {
@@ -101,13 +102,13 @@ export async function capturePhoto(
     if (!context) throw new Error('Photo capture is unavailable in this browser.')
 
     context.font = font
-    const tags = annotations.map(({ box, label, mismatch }) => ({
+    const tags = annotations.map(({ box, label, result }) => ({
       x: margin + box.x * photoWidth,
       y: margin + box.y * photoHeight,
       width: box.width * photoWidth,
       height: box.height * photoHeight,
       lines: wrapLabel(context, label, textWidth),
-      color: mismatch ? '#d51e41' : '#128360',
+      color: resultColor[result],
     }))
     const footerHeight = tags.reduce((sum, tag) => sum + tag.lines.length * lineHeight + rowGap, 0)
     const height = Math.ceil(footerTop + footerPad * 2 + footerHeight)

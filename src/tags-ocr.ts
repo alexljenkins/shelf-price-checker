@@ -11,6 +11,7 @@ type Price = Field<Offer> & { heading?: Field<string>; printedBox?: Box }
 type Printed = Field<PrintedPrice> & { kind?: Kind }
 
 const currency = '(?:\\$\\s*\\d+(?:\\s*\\.\\s*\\d{1,2})?(?![\\d.]|\\s*\\.\\s*\\d)|\\b\\d+\\s*[¢c](?!\\w))'
+const plainPrice = /^\d{1,4}\s*\.\s*\d{2}$/
 const amount = `(?:(?:\\d+)\\s*[x×]\\s*)?\\d+(?:[.,]\\d+)?\\s*${quantityUnits}`
 const basis = `(?:\\d+(?:[.,]\\d+)?\\s*)?${quantityUnits}\\b`
 const printedBasis = new RegExp(`^\\s*(?:(?:/|\\bper\\b)\\s*(${basis})|(each|ea)\\b)`, 'i')
@@ -83,10 +84,11 @@ function makeLine(words: Word[]): Line {
   for (const [index, word] of words.entries()) {
     const previous = words[index - 1]
     // Shelf labels sometimes print the two cents digits as superscript.
+    const bare = previous && words.length === 2 && /^\d{1,4}$/.test(previous.text)
     const splitCents = previous && /^\d{2}$/.test(word.text)
-      && (/^\$\d+$/.test(previous.text) || (/^\d+$/.test(previous.text) && words[index - 2]?.text === '$'))
+      && (bare || /^\$\d+$/.test(previous.text) || (/^\d+$/.test(previous.text) && words[index - 2]?.text === '$'))
       && word.box.height <= previous.box.height * 0.75 && word.box.y < center(previous.box)
-      && horizontalGap(word.box, previous.box) < 0.014
+      && horizontalGap(word.box, previous.box) < (bare ? 0.028 : 0.014)
     const spacing = index === 0 ? '' : splitCents ? '.' : ' '
     line.text += spacing
     const start = line.text.length
@@ -161,7 +163,7 @@ function lineFields(line: Line) {
   const printed: Printed[] = []
   const detachedTerms: Field<Terms>[] = []
   const occupied: Range[] = []
-  const money = Array.from(line.text.matchAll(new RegExp(currency, 'gi')))
+  const money = Array.from(line.text.matchAll(new RegExp(`${currency}|${plainPrice.source}`, 'gi')))
   const terms = Array.from(line.text.matchAll(termsPattern()))
   const unsupported = line.text.match(conditional)
   const usedTerms = new Set<RegExpMatchArray>()
@@ -207,7 +209,13 @@ function lineFields(line: Line) {
       offer.uncertain = true
       offer.terms = line.text
     }
-    prices.push(field(line, rangeStart, rangeEnd, offer))
+    const price = field(line, rangeStart, rangeEnd, offer)
+    if (plainPrice.test(match[0])) {
+      if (price.confidence < 0.65) continue
+      // An isolated decimal can be a price or another number on the shelf.
+      offer.uncertain = true
+    }
+    prices.push(price)
   }
 
   for (const entry of terms) {
@@ -272,8 +280,15 @@ function priceDistance(source: Field<unknown>, price: Price): number {
   return measured
 }
 
+function resize({ x, y, width, height }: Box, scale: number): Box {
+  return { x: x * scale, y: y * scale, width: width * scale, height: height * scale }
+}
+
 export function readTags(words: Word[]): Tag[] {
-  const rows = readLines(words).map(lineFields)
+  // The distances below suit tags seen from across an aisle. Shrink a close-up to that size first.
+  const heights = words.map((word) => word.box.height).sort((a, b) => a - b)
+  const scale = Math.min(1, 0.03 / (heights[heights.length >> 1] || 1))
+  const rows = readLines(words.map((word) => ({ ...word, box: resize(word.box, scale) }))).map(lineFields)
   const prices = rows.flatMap((row) => row.prices)
   const headings = rows.flatMap((row) => row.heading ? [row.heading] : [])
   const headingDistance = (entry: Field<unknown>, heading: Field<string>) => {
@@ -369,7 +384,7 @@ export function readTags(words: Word[]): Tag[] {
       name: heading?.value ?? '',
       quantity: size?.value,
       offers,
-      box: union(boxes),
+      box: resize(union(boxes), 1 / scale),
       confidence: Math.min(heading?.confidence ?? 1, size?.confidence ?? 1, Math.max(...group.map((price) => price.confidence))),
       uncertain: !heading || sizeFields.length > 0 && !size || new Set(offers.map((offer) => offer.kind)).size !== offers.length,
     }

@@ -81,12 +81,15 @@ function renderOverlays() {
   displayOverlays(overlays, tags, lastReading, source === 'photo' ? 'contain' : 'cover', tag => openReview(tag));
 }
 
+const tagCount = (read: Tag[]) => read.length === 1 ? '1 tag read' : `${read.length} tags read`;
+
 function applyReading(reading: Reading) {
   lastReading = reading;
   tags = parseTags(reading.words).map(trip.confirmed);
   renderOverlays();
   recordTags(tags);
-  if (tags.length) announce(tags.length === 1 ? '1 tag read' : `${tags.length} tags read`);
+  if (tags.length) announce(tagCount(tags));
+  else if (reading.words.some(word => word.confidence >= 60)) announce('Text read. No shelf price found. Fit the whole tag in view.');
   else announce(source === 'photo' ? 'No tags read. Try a sharper photo or enter the numbers.' : 'Hold steady near the shelf tags');
 }
 
@@ -261,7 +264,7 @@ async function takePhoto() {
       button.disabled = false;
       button.hidden = false;
     }
-    if (operation === changing) announce('Photo captured');
+    if (operation === changing) announce(capturedTags.length ? `Photo captured. ${tagCount(capturedTags)}` : 'Photo captured. No price tag read.');
   } catch {
     if (operation === changing) announce('Could not capture this frame. Try again.');
   } finally {
