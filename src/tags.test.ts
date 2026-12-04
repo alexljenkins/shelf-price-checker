@@ -19,6 +19,59 @@ function coffee(cents = '$3.20/100g', confidence = 98): Word[] {
   ]
 }
 
+test('pairs a wide 10-pack heading with a spaced shelf price and repairs lea after the slash', () => {
+  const read = (basis: string, price = '$0.48/') => parseTags([
+    word('Vittoria', 0.08, 0.32, 0.13),
+    word('Coffee Capsules', 0.08, 0.38, 0.55, 98, 0.05),
+    word('10 Pack', 0.66, 0.38, 0.27, 98, 0.05),
+    word('$4.75', 0.08, 0.50, 0.16, 98, 0.05),
+    word(price, 0.08, 0.62, 0.20, 98, 0.05),
+    word(basis, 0.31, 0.62, 0.12, basis === 'lea' ? 61 : 98, 0.05),
+  ])[0]
+  const tag = read('lea')
+  assert.match(tag.name, /Coffee Capsules/)
+  assert.deepEqual(tag.quantity, { amount: 10, unit: 'each' })
+  assert.deepEqual(tag.offers[0].printed, { cents: 48, amount: 1, unit: 'each' })
+  assert.equal(checkTag(tag, tag.offers[0]).status, 'match')
+
+  const guessed = read('x')
+  assert.equal(guessed.offers[0].printed?.cents, 48)
+  assert.equal(checkTag(guessed, guessed.offers[0]).status, 'unverified')
+  const wrong = read('lea', '$0.13/')
+  assert.equal(checkTag(wrong, wrong.offers[0]).status, 'unverified')
+  assert.equal(read('lea', '$8.90/').offers[0].printed, undefined)
+  const larger = read('1ea', '$8.90/')
+  assert.equal(checkTag(larger, larger.offers[0]).status, 'mismatch')
+})
+
+test('leaves a coupon minimum out of the shelf results when OCR drops the spend text', () => {
+  const tags = parseTags([
+    ...coffee(),
+    word('15 off your Click', 0.31, 0.66, 0.25),
+    word('$200', 0.47, 0.70, 0.085),
+  ])
+  assert.deepEqual(tags.map(tag => tag.name), ['Ground Coffee'])
+})
+
+test('normalizes count, weight and volume spellings on pack and unit prices', () => {
+  for (const raw of ['1 pack', '1 item', '1 items', '1 each', '1 ea', '1 piece']) {
+    assert.deepEqual(parseQuantity(raw), { amount: 1, unit: 'each' })
+  }
+  for (const raw of ['100 mls', '100 millilitres', '100ml']) {
+    assert.deepEqual(parseQuantity(raw), { amount: 100, unit: 'mL' })
+  }
+  for (const raw of ['100 grams', '100g']) {
+    assert.deepEqual(parseQuantity(raw), { amount: 100, unit: 'g' })
+  }
+  const [tag] = parseTags([
+    word('Coffee 4 ounces', 0.05, 0.1, 0.21),
+    word('$3.20', 0.05, 0.15, 0.1),
+    word('$0.80 / oz', 0.05, 0.2, 0.14),
+  ])
+  assert.equal(checkTag(tag, tag.offers[0]).status, 'match')
+  assert.deepEqual(parseQuantity('1 fl oz'), { amount: 29.5735295625, unit: 'mL' })
+})
+
 test('checks each aligned shelf tag using its own numbers', () => {
   const tags = parseTags([
     ...coffee(),

@@ -1,10 +1,11 @@
+import { createBarcodeReader, createProductLookup } from './barcode';
 import { capturePhoto, snapshotFrame } from './capture';
 import { createTrip } from './compare';
 import { annotationsFor, displayScanResults } from './overlay';
 import { manualTag, renderReview } from './review';
 import { createScanner } from './scanner';
 import { createScannerSetup } from './scanner-setup';
-import { findPackQuantity, parseTags, preferredOffer } from './tags';
+import { checkTag, findPackQuantity, formatQuantity, parseTags, preferredOffer } from './tags';
 import type { Reading } from './scanner';
 import type { Quantity, Tag } from './tags';
 
@@ -38,6 +39,11 @@ const captureImage = element<HTMLImageElement>('capture-image');
 const captureThumb = element<HTMLImageElement>('capture-thumb');
 const captureDownload = element<HTMLAnchorElement>('capture-download');
 const flash = element('capture-flash');
+const barcodeStrip = element('barcode-lock');
+const barcodeProduct = element('barcode-product');
+const readBarcodes = createBarcodeReader();
+const lookupProduct = createProductLookup();
+type BarcodeLock = { code: string; abort: AbortController; product: ReturnType<typeof lookupProduct> };
 
 let source: 'idle' | 'camera' | 'photo' = 'idle';
 let tags: Tag[] = [];
@@ -47,6 +53,10 @@ let photoUrl: string | undefined;
 let packTag: Tag | undefined;
 let takingPhoto = false;
 let sessionOpen = true;
+let barcodeLock: BarcodeLock | undefined;
+let barcodeTimer: number | undefined;
+let readingBarcode = false;
+let dismissedBarcode: string | undefined;
 
 function announce(text: string) {
   if (status.textContent !== text) status.textContent = text;
@@ -60,10 +70,10 @@ function renderCompare() {
 const trip = createTrip(renderCompare);
 const scanner = createScanner(camera, {
   onReading: reading => {
-    if (source === 'camera' && !packTag && sessionOpen) applyReading(reading);
+    if (source === 'camera' && !packTag && !barcodeLock && !takingPhoto && sessionOpen) applyReading(reading);
   },
   onStatus: message => {
-    if ((source === 'camera' || source === 'photo') && !packTag) announce(message);
+    if ((source === 'camera' || source === 'photo') && !packTag && !barcodeLock) announce(message);
   },
   onCameraEnded: () => {
     ++changing;
@@ -75,6 +85,7 @@ const scanner = createScanner(camera, {
 const setupScanner = createScannerSetup(element<HTMLDialogElement>('scanner-setup'), scanner.prepare);
 
 function renderResults() {
+  results.hidden = source === 'idle' || (!!barcodeLock && !tags.length);
   resultsEmpty.hidden = tags.length > 0;
   resultsEmpty.textContent = source === 'photo' ? 'Results from this photo appear here.' : 'Aim at the shelf label.';
   displayScanResults(resultList, tags, index => openReview(tags[index]));
@@ -82,13 +93,12 @@ function renderResults() {
 
 const tagCount = (read: Tag[]) => read.length === 1 ? '1 tag read' : `${read.length} tags read`;
 
-function applyReading(reading: Reading) {
-  const read = parseTags(reading.words).map(trip.confirmed);
+function applyReading(reading: Reading, read = parseTags(reading.words).map(trip.confirmed), save = true) {
   if (read.length || source === 'photo') {
     tags = read;
     renderResults();
   }
-  recordTags(read);
+  if (save) recordTags(read);
   if (read.length) announce(tagCount(read));
   else if (reading.words.some(word => word.confidence >= 60)) announce('No shelf price found. Fit the whole label in view.');
   else announce(source === 'photo' ? 'No label read. Try a closer photo.' : 'Aim at a shelf label');
@@ -108,7 +118,6 @@ function present(next: typeof source) {
   document.body.dataset.source = next;
   camera.hidden = next !== 'camera';
   photo.hidden = next !== 'photo';
-  results.hidden = next === 'idle';
   renderResults();
   resume.hidden = next !== 'photo';
   cameraStart.hidden = next !== 'idle';
@@ -116,6 +125,7 @@ function present(next: typeof source) {
   torch.disabled = next !== 'camera' || !scanner.supportsTorch();
   torch.hidden = torch.disabled;
   if (torch.disabled) torch.setAttribute('aria-pressed', 'false');
+  queueBarcode();
 }
 
 function resetReading() {
@@ -125,9 +135,101 @@ function resetReading() {
 }
 
 function updateScanning() {
-  if (source !== 'camera') return;
-  if (packTag || review.open || compare.open || capturePreview.open || document.hidden) scanner.pause();
-  else scanner.resume();
+  if (source === 'camera') {
+    if (packTag || barcodeLock || review.open || compare.open || capturePreview.open || document.hidden) scanner.pause();
+    else scanner.resume();
+  }
+  queueBarcode();
+}
+
+function barcodeActive() {
+  return sessionOpen && source === 'camera' && !barcodeLock && !takingPhoto && !packTag
+    && !compare.open && !review.open && !capturePreview.open && !document.hidden;
+}
+
+function queueBarcode(delay = 600) {
+  if (!barcodeActive()) {
+    window.clearTimeout(barcodeTimer);
+    barcodeTimer = undefined;
+    return;
+  }
+  if (barcodeTimer !== undefined || readingBarcode) return;
+  barcodeTimer = window.setTimeout(async () => {
+    barcodeTimer = undefined;
+    if (!barcodeActive() || camera.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      queueBarcode();
+      return;
+    }
+    readingBarcode = true;
+    const operation = changing;
+    let next = 600;
+    try {
+      const codes = await readBarcodes(camera);
+      if (operation !== changing || !barcodeActive()) return;
+      if (dismissedBarcode && !codes.includes(dismissedBarcode)) dismissedBarcode = undefined;
+      if (codes.length === 1 && codes[0] !== dismissedBarcode) lockBarcode(codes[0]);
+    } catch {
+      next = 3_000;
+    } finally {
+      readingBarcode = false;
+      queueBarcode(next);
+    }
+  }, delay);
+}
+
+function lockBarcode(code: string) {
+  const abort = new AbortController();
+  const product = lookupProduct(code, abort.signal);
+  const lock = { code, abort, product };
+  barcodeLock = lock;
+  barcodeProduct.textContent = `${code} · Looking up product…`;
+  barcodeStrip.hidden = false;
+  tags = [];
+  renderResults();
+  updateScanning();
+  announce('Barcode locked. Take a price photo.');
+  void product.then(result => {
+    if (barcodeLock !== lock) return;
+    const name = result?.name ?? (result ? code : `Barcode ${code} · No listing`);
+    const size = result?.quantity ? ` · ${formatQuantity(result.quantity)}` : '';
+    barcodeProduct.textContent = `${name}${size} · Take a price photo`;
+  }, () => {
+    if (barcodeLock === lock) barcodeProduct.textContent = `Barcode ${code} · Lookup unavailable · Take a price photo`;
+  });
+}
+
+function unlockBarcode() {
+  if (!barcodeLock) return;
+  dismissedBarcode = barcodeLock.code;
+  barcodeLock.abort.abort();
+  barcodeLock = undefined;
+  barcodeStrip.hidden = true;
+  renderResults();
+  updateScanning();
+}
+
+async function applyPhotoReading(reading: Reading, operation: number, lock?: BarcodeLock) {
+  let read = parseTags(reading.words);
+  if (lock && barcodeLock === lock && read.length === 1 && preferredOffer(read[0])) {
+    const product = await lock.product.catch(() => null);
+    if (operation !== changing) return read;
+    if (barcodeLock === lock) {
+      const [tag] = read;
+      const quantity = tag.quantity ?? product?.quantity;
+      const conflict = tag.quantity && product?.quantity
+        && (tag.quantity.unit !== product.quantity.unit || tag.quantity.amount !== product.quantity.amount);
+      const paired = {
+        ...tag, barcode: lock.code, name: product?.name || tag.name || `Barcode ${lock.code}`, quantity,
+        uncertain: !!conflict || !!(tag.uncertain && (tag.name || tag.offers.length > 1 || !product?.name)),
+      };
+      if (!tag.quantity && paired.offers.some(offer => checkTag(paired, offer).status === 'mismatch')) paired.uncertain = true;
+      read = [paired];
+      unlockBarcode();
+    }
+  }
+  if (!lock) read = read.map(trip.confirmed);
+  if (operation === changing) applyReading(reading, read, !lock || !!read[0]?.barcode);
+  return read;
 }
 
 async function startCamera() {
@@ -161,6 +263,7 @@ async function openPhoto(url: string, objectUrl?: string) {
     return;
   }
   const operation = ++changing;
+  const lock = objectUrl ? barcodeLock : undefined;
   scanner.stop();
   resetReading();
   if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -174,8 +277,14 @@ async function openPhoto(url: string, objectUrl?: string) {
     if (operation !== changing) return;
     const reading = await scanner.read(photo);
     if (operation === changing) {
+      const read = await applyPhotoReading(reading, operation, lock);
+      if (operation !== changing) return;
       shutter.disabled = false;
-      applyReading(reading);
+      if (lock && barcodeLock === lock) announce('Barcode locked. Open a photo with one price tag.');
+      if (objectUrl && !lock && !read.length && !barcodeLock) {
+        const codes = await readBarcodes(photo).catch(() => []);
+        if (operation === changing && codes.length === 1) lockBarcode(codes[0]);
+      }
     }
   } catch {
     if (operation !== changing) return;
@@ -240,7 +349,9 @@ async function takePhoto() {
     return;
   }
   takingPhoto = true;
+  const lock = barcodeLock;
   const operation = changing;
+  queueBarcode();
   try {
     const frame = snapshotFrame(source === 'camera' ? camera : photo);
     let capturedTags = source === 'photo' ? tags : [];
@@ -248,7 +359,8 @@ async function takePhoto() {
       announce('Photo taken. Checking tags');
       try {
         const reading = await scanner.read(frame);
-        capturedTags = operation === changing ? applyReading(reading) : parseTags(reading.words).map(trip.confirmed);
+        capturedTags = operation === changing
+          ? await applyPhotoReading(reading, operation, lock) : parseTags(reading.words).map(trip.confirmed);
       } catch {
         // An unreadable frame can still be saved as a photo.
       }
@@ -267,11 +379,15 @@ async function takePhoto() {
       button.disabled = false;
       button.hidden = false;
     }
-    if (operation === changing) announce(capturedTags.length ? `Photo captured. ${tagCount(capturedTags)}` : 'Photo captured. No price tag read.');
+    if (operation === changing) {
+      if (lock && barcodeLock === lock) announce('Barcode locked. Take a photo with one price tag.');
+      else announce(capturedTags.length ? `Photo captured. ${tagCount(capturedTags)}` : 'Photo captured. No price tag read.');
+    }
   } catch {
     if (operation === changing) announce('Could not capture this frame. Try again.');
   } finally {
     takingPhoto = false;
+    queueBarcode();
   }
 }
 
@@ -286,6 +402,11 @@ element('model-button').addEventListener('click', async () => {
   await setupScanner(true);
 });
 shutter.addEventListener('click', () => void takePhoto());
+element('barcode-unlock').addEventListener('click', () => {
+  unlockBarcode();
+  (source === 'camera' ? shutter : element<HTMLButtonElement>('photo-button')).focus();
+  announce('Barcode unlocked');
+});
 element('photo-button').addEventListener('click', () => photoInput.click());
 element('sample-button').addEventListener('click', () => void openPhoto(`${import.meta.env.BASE_URL}sample-shelf.png`));
 photoInput.addEventListener('change', () => {
@@ -316,6 +437,7 @@ element('clear-trip').addEventListener('click', () => {
   if (!trip.count || !confirm('Clear scanned items from this trip?')) return;
   ++changing;
   scanner.stop();
+  unlockBarcode();
   resetReading();
   present('idle');
   trip.clear();
@@ -333,6 +455,8 @@ for (const dialog of [compare, review, capturePreview]) dialog.addEventListener(
 window.addEventListener('pagehide', () => {
   scanner.stop();
   sessionOpen = false;
+  unlockBarcode();
+  queueBarcode();
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {

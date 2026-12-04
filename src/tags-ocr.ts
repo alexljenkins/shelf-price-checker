@@ -1,4 +1,5 @@
 import type { Box, Word } from './scanner'
+import { checkPrice } from './tags'
 import type { Offer, PrintedPrice, Quantity, Tag } from './tags'
 import { parseMoney, parseQuantity, quantityUnits } from './tags-values'
 
@@ -9,7 +10,7 @@ type Kind = Offer['kind'] | 'ignore' | 'unsupported'
 type Terms = { kind: Kind; text: string; count: number }
 type Heading = Field<string> & { lines: Line[]; last: Box }
 type Price = Field<Offer> & { heading?: Heading; printedBox?: Box }
-type Printed = Field<PrintedPrice> & { kind?: Kind }
+type Printed = Field<PrintedPrice> & { kind?: Kind; inferred?: 'one-each' | 'unknown' }
 
 const currency = '(?:\\$\\s*\\d+(?:\\s*\\.\\s*\\d{1,2})?(?![\\d.]|\\s*\\.\\s*\\d)|\\b\\d+\\s*[¢c](?!\\w))'
 const plainPrice = /^\d{1,4}\s*\.\s*\d{2}$/
@@ -17,6 +18,7 @@ const amount = `(?:(?:\\d+)\\s*[x×]\\s*)?\\d+(?:[.,]\\d+)?\\s*${quantityUnits}`
 const basis = `(?:\\d+(?:[.,]\\d+)?\\s*)?${quantityUnits}\\b`
 const printedBasis = new RegExp(`^\\s*(?:(?:/|\\bper\\b)\\s*(${basis})|(each|ea)\\b)`, 'i')
 const unitSeparator = /^\s*(?:\/|\bper\b)/i
+const shortSlashBasis = /^\s*\/\s*([li]\s*ea|\p{L}{0,4})\s*$/iu
 const marker = [
   '(?<multibuy>\\d+\\s+for)',
   '(?<member>members?(?:\\s+(?:only|price))?|clubcard(?:\\s+price)?|with\\s+(?:a\\s+)?(?:card|membership)|loyalty(?:\\s+price)?)',
@@ -164,7 +166,7 @@ function lineFields(line: Line) {
   const printed: Printed[] = []
   const detachedTerms: Field<Terms>[] = []
   const occupied: Range[] = []
-  const money = Array.from(line.text.matchAll(new RegExp(`${currency}|${plainPrice.source}`, 'gi')))
+  const money = Array.from(line.text.matchAll(new RegExp(`${currency}|${plainPrice.source}|^\\d{1,4}\\.\\d{2}(?=\\s*/)`, 'gi')))
   const terms = Array.from(line.text.matchAll(termsPattern()))
   const unsupported = line.text.match(conditional)
   const usedTerms = new Set<RegExpMatchArray>()
@@ -172,8 +174,10 @@ function lineFields(line: Line) {
   for (const [index, match] of money.entries()) {
     const start = match.index
     const moneyEnd = start + match[0].length
-    const basisMatch = line.text.slice(moneyEnd).match(printedBasis)
-    const end = moneyEnd + (basisMatch?.[0].length ?? 0)
+    const afterMoney = line.text.slice(moneyEnd)
+    const basisMatch = afterMoney.match(printedBasis)
+    const damagedBasis = !basisMatch ? afterMoney.match(shortSlashBasis) : null
+    const end = moneyEnd + (basisMatch?.[0].length ?? damagedBasis?.[0].length ?? 0)
     const prefix = terms.find((entry) => entry.index < start && !usedTerms.has(entry)
       && /^\s*[:=-]?\s*$/.test(line.text.slice(entry.index + entry[0].length, start)))
     const suffix = terms.find((entry) => {
@@ -191,7 +195,8 @@ function lineFields(line: Line) {
     const rangeEnd = suffix ? suffix.index + suffix[0].length : end
     occupied.push({ start: rangeStart, end: rangeEnd })
     const cents = parseMoney(match[0])
-    if (cents === undefined || term?.kind === 'ignore' || term?.kind === 'unsupported') continue
+    if (cents === undefined || term?.kind === 'ignore' || term?.kind === 'unsupported'
+      || /\b(?:you |minimum )spend\s*$/i.test(line.text.slice(0, start)) || /^\s*\+/.test(afterMoney)) continue
 
     if (basisMatch) {
       const printedQuantity = basisMatch[1] ?? basisMatch[2]
@@ -199,7 +204,14 @@ function lineFields(line: Line) {
       if (quantity) printed.push({ ...field(line, rangeStart, rangeEnd, { cents, ...quantity }), kind: term?.kind })
       continue
     }
-    if (unitSeparator.test(line.text.slice(moneyEnd))) continue
+    if (damagedBasis) {
+      const evidence = field(line, rangeStart, rangeEnd, { cents, amount: 1, unit: 'each' as const })
+      const inferred = /^[li]\s*ea$/i.test(damagedBasis[1]) && evidence.confidence >= 0.5 ? 'one-each' : 'unknown'
+      const confidence = inferred === 'one-each' ? field(line, start, moneyEnd, cents).confidence : evidence.confidence
+      printed.push({ ...evidence, confidence, kind: term?.kind, inferred })
+      continue
+    }
+    if (unitSeparator.test(afterMoney)) continue
     const offer: Offer = {
       kind: term?.kind ?? 'regular',
       priceCents: cents,
@@ -281,12 +293,12 @@ function priceDistance(source: Field<unknown>, price: Price): number {
   return measured
 }
 
-function productHeadings(headings: Field<string>[], prices: Price[]): Heading[] {
+function productHeadings(headings: Field<string>[], prices: Price[], packLines: Set<Line>): Heading[] {
   const products: Heading[] = []
   for (const heading of headings.sort((a, b) => a.box.y - b.box.y)) {
     const previous = nearest(products, ({ last }) => {
       const space = heading.box.y - last.y - last.height
-      if (space < -0.002 || space > Math.max(last.height, heading.box.height) * 0.7
+      if (space < -0.002 || space > Math.max(last.height, heading.box.height) * (packLines.has(heading.line) ? 1.1 : 0.7)
         || Math.abs(heading.box.x - last.x) > 0.036) return Infinity
       if (prices.some(({ box }) => center(box) > center(last) && center(box) < center(heading.box)
         && horizontalGap(last, box) <= 0.045)) return Infinity
@@ -313,16 +325,35 @@ export function readTags(words: Word[]): Tag[] {
   // The distances below suit tags seen from across an aisle. Shrink a close-up to that size first.
   const heights = words.map((word) => word.box.height).sort((a, b) => a - b)
   const scale = Math.min(1, 0.03 / (heights[heights.length >> 1] || 1))
-  const rows = readLines(words.map((word) => ({ ...word, box: resize(word.box, scale) }))).map(lineFields)
-  const prices = rows.flatMap((row) => row.prices)
-  const headings = productHeadings(rows.flatMap((row) => row.heading ? [row.heading] : []), prices)
+  const lines = readLines(words.map((word) => ({ ...word, box: resize(word.box, scale) })))
+  const coupons = lines.filter(line => /\boff your (?:click|next|shop|order)\b/i.test(line.text))
+    .map(line => union(line.words.map(word => word.box)))
+  const rows = lines.map(lineFields)
+  const prices = rows.flatMap((row) => row.prices).filter(({ box }) => !coupons.some(coupon => (
+    center(box) >= coupon.y && box.y < coupon.y + coupon.height * 3 && horizontalGap(coupon, box) <= 0.015
+  )))
+  const sizes = rows.flatMap((row) => row.sizes)
+  const packLines = new Set(sizes.filter(size => size.value.unit === 'each' && size.value.amount > 1).map(size => size.line))
+  const headings = productHeadings(rows.flatMap((row) => row.heading ? [row.heading] : []), prices, packLines)
   const headingDistance = (entry: Field<unknown>, heading: Heading) => {
     if (heading.lines.includes(entry.line)) return distance(entry.box, heading.box) * 0.6
     if (horizontalGap(entry.box, heading.box) > 0.06) return Infinity
     return distance(entry.box, heading.box)
   }
   const headingFor = (entry: Field<unknown>) => nearest(headings, (heading) => headingDistance(entry, heading))
-  for (const price of prices) price.heading = headingFor(price)
+  const packs = new Map(headings.flatMap(heading => {
+    const pack = uniqueQuantity(sizes.filter(size => heading.lines.includes(size.line) && size.value.unit === 'each'))
+    return pack && pack.value.amount > 1 ? [[heading, pack] as const] : []
+  }))
+  const belowPack = (box: Box, heading: Heading) => {
+    const x = Math.abs(box.x - heading.box.x)
+    const y = box.y - heading.last.y - heading.last.height
+    return x <= 0.03 && y >= 0 ? y + x * 2 : Infinity
+  }
+  for (const price of prices) price.heading = headingFor(price) ?? nearest([...packs.keys()], heading => {
+    if (prices.some(entry => entry !== price && entry.box.y < price.box.y && belowPack(entry.box, heading) < 0.13)) return Infinity
+    return belowPack(price.box, heading)
+  }, 0.13)
 
   for (const marker of rows.flatMap((row) => row.detachedTerms)) {
     const owner = headingFor(marker)
@@ -358,7 +389,10 @@ export function readTags(words: Word[]): Tag[] {
     if (!owner && headings.some((heading) => headingDistance(unit, heading) < 0.17)) continue
     const price = nearest(prices, (entry) => {
       if (unit.kind && unit.kind !== entry.value.kind) return Infinity
-      if (owner && owner !== entry.heading) return Infinity
+      const pack = entry.heading && packs.get(entry.heading)
+      if (unit.inferred && (!pack || unit.value.cents >= entry.value.priceCents
+        || (entry.line !== unit.line && (unit.box.y <= entry.box.y || Math.abs(unit.box.x - entry.box.x) > 0.03)))) return Infinity
+      if (owner && owner !== entry.heading && !(pack && belowPack(unit.box, entry.heading!) < 0.23)) return Infinity
       if (entry.line !== unit.line && horizontalGap(unit.box, entry.box) > 0.045
         && (!entry.heading || horizontalGap(unit.box, entry.heading.box) > 0.045)) return Infinity
       if (owner && owner.lines.length > 1 && entry.box.y < owner.box.y && unit.box.y >= owner.last.y) {
@@ -373,14 +407,16 @@ export function readTags(words: Word[]): Tag[] {
       continue
     }
     price.value.printed = unit.value
+    if (unit.inferred && (unit.inferred === 'unknown' || checkPrice(packs.get(price.heading!)?.value, price.value).status !== 'match')) {
+      price.value.uncertain = true
+    }
     price.printedBox = unit.box
     price.confidence = Math.min(price.confidence, unit.confidence)
   }
 
-  const sizes = rows.flatMap((row) => row.sizes)
   const sizedFields = sizes.map((size) => ({
     size,
-    heading: headingFor(size),
+    heading: headings.find(heading => heading.lines.includes(size.line)) ?? headingFor(size),
     price: headings.length ? undefined : nearest(prices, (entry) => distance(size.box, entry.box)),
   }))
   const groups = new Map<Price | Heading, Price[]>()

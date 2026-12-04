@@ -18,6 +18,7 @@ export type Offer = {
 
 export type Tag = {
   name: string
+  barcode?: string
   quantity?: Quantity
   offers: Offer[]
   box: Box

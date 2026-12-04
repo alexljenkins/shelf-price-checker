@@ -37,7 +37,7 @@
         <h2>Check shelf unit prices</h2>
         <p>Aim at a shelf label. The camera picks a frame and shows the prices below. Video stays on this phone.</p>
         <button id="camera-start" class="btn btn-primary" type="button">Start camera</button>
-        <p class="fine">Chrome asks for the camera once. No camera? Open a photo or try the sample below.</p>
+        <p class="fine">Aim at a product barcode to look up its number in <a href="https://world.openfoodfacts.org/" target="_blank" rel="noreferrer">Open Food Facts</a>.</p>
       </div>
 
       <button id="resume-camera" class="btn btn-primary" type="button" hidden>Back to camera</button>
@@ -45,6 +45,10 @@
     </section>
 
     <footer class="controls">
+      <div id="barcode-lock" hidden>
+        <div id="barcode-product" role="status"></div>
+        <button id="barcode-unlock" class="round" type="button" aria-label="Unlock barcode">×</button>
+      </div>
       <section id="scan-results" aria-labelledby="scan-results-title" hidden>
         <h2 id="scan-results-title">Last scan</h2>
         <p id="scan-results-empty">Aim at the shelf label.</p>

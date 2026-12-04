@@ -1,4 +1,5 @@
 import type { Box, Word } from './scanner'
+import { quantityUnits } from './tags-values'
 
 export type DetailOptions = {
   segmentation: 'line'
@@ -10,7 +11,7 @@ const moneyCharacters = '$0123456789.,'
 const quantityCharacters = '0123456789xX×mMlLgGkKcC.,'
 const amount = /^\$?\d+[.,]\d{2}$/
 const currencyAmount = /^\$\d+[.,]\d{2}$/
-const unit = /^(?:lit(?:re|er)s?|millilit(?:re|er)s?|kilograms?|grams?|kg|mg|ml|cl|g|l|each|ea)$/i
+const unit = new RegExp(`^${quantityUnits}$`, 'i')
 const packAmount = /^(\d+)[x×](\d+(?:[.,]\d+)?)(?:kg|mg|ml|cl|g|l)$/i
 const singleAmount = /^(\d+(?:[.,]\d+)?)(?:kg|mg|ml|cl|g|l)$/i
 const brokenPack = /^\d+[x×%]+\d+(?:[.,]\d+)?[^\d\s].*$/i

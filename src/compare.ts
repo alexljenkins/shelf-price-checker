@@ -5,6 +5,7 @@ import type { Offer, Quantity, Tag, Unit } from './tags';
 
 type Item = {
   name: string;
+  barcode?: string;
   quantity: Quantity;
   offers: Offer[];
   sourceId?: string;
@@ -62,7 +63,16 @@ export function createTrip(onChange: () => void) {
       const newItem: Item = { name, quantity, offers };
       const id = identity(newItem);
       const existing = items.get(id);
-      if (!previous && confirmed(id)) return;
+      const existingConfirmation = confirmed(id);
+      if (!previous && existingConfirmation) {
+        if (tag.barcode && !existingConfirmation.barcode) {
+          existingConfirmation.barcode = tag.barcode;
+          save();
+        }
+        return;
+      }
+      const barcode = tag.barcode ?? existing?.barcode;
+      if (barcode) newItem.barcode = barcode;
 
       let removed = false;
       if (previous) {
